@@ -315,7 +315,7 @@ public class CachedAppOptimizer {
     @VisibleForTesting static final long DEFAULT_COMPACT_THROTTLE_1 = 5_000;
     @VisibleForTesting static final long DEFAULT_COMPACT_THROTTLE_2 = 10_000;
     @VisibleForTesting static final long DEFAULT_COMPACT_THROTTLE_3 = 500;
-    @VisibleForTesting static final long DEFAULT_COMPACT_THROTTLE_4 = 10_000;
+    @VisibleForTesting static final long DEFAULT_COMPACT_THROTTLE_4 = 5*60*1000;
     @VisibleForTesting static final long DEFAULT_COMPACT_THROTTLE_5 = 10 * 60 * 1000;
     @VisibleForTesting static final long DEFAULT_COMPACT_THROTTLE_6 = 10 * 60 * 1000;
     @VisibleForTesting static final boolean DEFAULT_ZRAM_WRITEBACK_ENABLED = false;
@@ -658,7 +658,7 @@ public class CachedAppOptimizer {
         mAm = am;
         mProcLock = am.mProcLock;
         mCachedAppOptimizerThread = new ServiceThread("CachedAppOptimizerThread",
-            Process.THREAD_GROUP_SYSTEM, true);
+            Process.THREAD_GROUP_BACKGROUND, true);
         mProcStateThrottle = new HashSet<>();
         mProcessDependencies = processDependencies;
         mTestCallback = callback;
@@ -957,9 +957,9 @@ public class CachedAppOptimizer {
             mCompactionHandler = new MemCompactionHandler();
             mCompactStatsManager = CompactionStatsManager.getInstance();
 
-            Process.setThreadGroupAndCpuset(mCachedAppOptimizerThread.getThreadId(),
-                    Process.THREAD_GROUP_SYSTEM);
         }
+        Process.setThreadGroupAndCpuset(mCachedAppOptimizerThread.getThreadId(),
+                    Process.THREAD_GROUP_BACKGROUND);
     }
 
     /**
@@ -1059,7 +1059,7 @@ public class CachedAppOptimizer {
                 }
 
                 Process.setThreadGroupAndCpuset(mCachedAppOptimizerThread.getThreadId(),
-                        Process.THREAD_GROUP_SYSTEM);
+                        Process.THREAD_GROUP_BACKGROUND);
             } else {
                 Slog.d(TAG_AM, "Freezer disabled");
                 enableFreezer(false);
@@ -1819,6 +1819,13 @@ public class CachedAppOptimizer {
         if (!Flags.logZramWritebackEvents() && !zramWritebackEnabled) {
             return;
         }
+        synchronized (mProcLock) {
+            // This runs mZramWritebackWaitSeconds after the compaction that queued it, by which
+            // time the process may be gone and its pid reused.
+            if (app.isKilled() || app.getPid() != pid) {
+                return;
+            }
+        }
         int eventTypeToLog =
                 FrameworkStatsLog.ZRAM_WRITEBACK_EVENT__EVENT_TYPE__SKIPPED_OTHER_REASONS;
         String processNameForLogging =
@@ -1997,10 +2004,13 @@ public class CachedAppOptimizer {
 
         private boolean shouldOomAdjThrottleCompaction(ProcessRecord proc) {
             final String name = proc.processName;
+            final ProcessCachedOptimizerRecord opt = proc.mOptRecord;
+            CompactSource compactSource = opt.getReqCompactSource();
 
             // don't compact if the process has returned to perceptible
             // and this is only a cached/home/prev compaction
-            if (proc.getSetAdj() <= PERCEPTIBLE_APP_ADJ) {
+            if (compactSource == CompactSource.APP
+                    && proc.getSetAdj() <= PERCEPTIBLE_APP_ADJ) {
                 if (DEBUG_COMPACTION) {
                     Slog.d(TAG_AM,
                             "Skipping compaction as process " + name + " is "
@@ -2130,7 +2140,16 @@ public class CachedAppOptimizer {
 
             if (valid == null) {
                 // Use JNI only once
-                valid = compactionFlagsValidForMemcg(getCompactionFlags(profile));
+                try {
+                    valid = compactionFlagsValidForMemcg(getCompactionFlags(profile));
+                } catch (RuntimeException e) {
+                    // On older kernels the memcg reclaim interface may not support
+                    // these flags; the native side throws IllegalArgumentException
+                    // instead of returning false. Treat that as "not valid for
+                    // memcg" and fall back to per-process compaction rather than
+                    // crashing system_server.
+                    valid = Boolean.FALSE;
+                }
                 mProfileValidForMemcgMap.put(profile, valid);
             }
 
@@ -2313,6 +2332,9 @@ public class CachedAppOptimizer {
                     break;
                 }
                 case COMPACT_SYSTEM_MSG: {
+                    if (!profileValidForMemcg(CompactProfile.FULL)) {
+                        break;
+                    }
                     Trace.traceBegin(Trace.TRACE_TAG_ACTIVITY_MANAGER, "compactSystem");
                     long memFreedBefore = getMemoryFreedCompaction();
                     if (Flags.useMemcgForCompaction()) {

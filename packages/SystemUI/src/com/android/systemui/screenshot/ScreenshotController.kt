@@ -28,10 +28,13 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Insets
 import android.graphics.Rect
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
@@ -122,11 +125,17 @@ internal constructor(
                 ActivityInfo.CONFIG_ASSETS_PATHS
         )
 
+    private val audioManager: AudioManager
+    private val vibrator: Vibrator?
+
     init {
         screenshotHandler.defaultTimeoutMillis = SCREENSHOT_CORNER_DEFAULT_TIMEOUT_MILLIS
 
         window = screenshotWindowFactory.create(display)
         context = window.getContext()
+
+        audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator?
 
         viewProxy = viewProxyFactory.getProxy(window, display.displayId)
 
@@ -176,7 +185,7 @@ internal constructor(
         scrollCaptureExecutor.longScreenshotHolder.foregroundAppName = packageLabel
 
         if (screenshot.type == TAKE_SCREENSHOT_SELECTED_REGION) {
-            startPartialScreenshotActivity(Process.myUserHandle())
+            startPartialScreenshotActivity(Process.myUserHandle(), requestCallback)
             finisher.accept(null)
             return
         }
@@ -349,8 +358,7 @@ internal constructor(
                 }
 
                 override fun onTouchOutside() {
-                    // TODO(159460485): Remove this when focus is handled properly in the system
-                    window.setFocusable(false)
+                    viewProxy.requestDismissal(ScreenshotEvent.SCREENSHOT_DISMISSED_OTHER)
                 }
             }
 
@@ -410,16 +418,23 @@ internal constructor(
         }
     }
 
-    private fun startPartialScreenshotActivity(owner: UserHandle) {
+    private fun startPartialScreenshotActivity(
+        owner: UserHandle,
+        requestCallback: TakeScreenshotService.RequestCallback,
+    ) {
         scrollCaptureExecutor.executeBatchScrollCapture(
             BitmapScreenshot(context, imageCapture.captureDisplay(display.displayId, null)),
             {
-                val intent = actionIntentCreator.createLongScreenshotIntent(owner, Uri.EMPTY)
-                val options = ActivityOptions.makeBasic()
-                options.setLaunchDisplayId(context.displayId)
-                context.startActivity(intent, options.toBundle())
+                try {
+                    val intent = actionIntentCreator.createLongScreenshotIntent(owner, Uri.EMPTY)
+                    val options = ActivityOptions.makeBasic()
+                    options.setLaunchDisplayId(context.displayId)
+                    context.startActivity(intent, options.toBundle())
 
-                statusBarManager.collapsePanels()
+                    statusBarManager.collapsePanels()
+                } finally {
+                    requestCallback.onFinish()
+                }
             },
             { _: Rect, onTransitionEnd: Runnable, _: LongScreenshot ->
                 onTransitionEnd.run()
@@ -482,13 +497,43 @@ internal constructor(
         viewProxy.stopInputListening()
     }
 
+    private fun playScreenshotSound() {
+        var playSound = false
+        when (audioManager.ringerMode) {
+            AudioManager.RINGER_MODE_SILENT -> {
+                // do nothing
+            }
+            AudioManager.RINGER_MODE_VIBRATE -> {
+                vibrator?.takeIf { it.hasVibrator() }?.vibrate(
+                    VibrationEffect.createOneShot(
+                        50,
+                        VibrationEffect.DEFAULT_AMPLITUDE
+                    )
+                )
+            }
+            AudioManager.RINGER_MODE_NORMAL -> {
+                // in this case we want to play sound even if not forced on
+                playSound = true
+            }
+        }
+        if (playSound && Settings.System.getIntForUser(
+                context.contentResolver,
+                Settings.System.SCREENSHOT_SHUTTER_SOUND,
+                1,
+                UserHandle.USER_CURRENT
+            ) == 1
+        ) {
+            screenshotSoundController.playScreenshotSoundAsync()
+        }
+    }
+
     /**
      * Save the bitmap but don't show the normal screenshot UI.. just a toast (or notification on
      * failure).
      */
     private fun saveScreenshotAndToast(screenshot: ScreenshotData, finisher: Consumer<Uri?>) {
         // Play the shutter sound to notify that we've taken a screenshot
-        screenshotSoundController.playScreenshotSoundAsync()
+        playScreenshotSound()
 
         saveScreenshotInBackground(screenshot, UUID.randomUUID(), finisher) {
             result: ImageExporter.Result ->
@@ -517,7 +562,7 @@ internal constructor(
             viewProxy.createScreenshotDropInAnimation(screenRect, showFlash).apply {
                 doOnEnd { onAnimationComplete?.run() }
                 // Play the shutter sound to notify that we've taken a screenshot
-                screenshotSoundController.playScreenshotSoundAsync()
+                playScreenshotSound()
                 if (LogConfig.DEBUG_ANIM) {
                     Log.d(TAG, "starting post-screenshot animation")
                 }
@@ -528,6 +573,7 @@ internal constructor(
     /** Reset screenshot view and then call onCompleteRunnable */
     private fun finishDismiss() {
         Log.d(TAG, "finishDismiss")
+        actionExecutor.resetPendingSharedTransition()
         actionsController.endScreenshotSession()
         scrollCaptureExecutor.close()
         currentRequestCallbacks.forEach { it.onFinish() }
@@ -648,7 +694,7 @@ internal constructor(
         // From WizardManagerHelper.java
         private const val SETTINGS_SECURE_USER_SETUP_COMPLETE = "user_setup_complete"
 
-        const val SCREENSHOT_CORNER_DEFAULT_TIMEOUT_MILLIS: Int = 6000
+        const val SCREENSHOT_CORNER_DEFAULT_TIMEOUT_MILLIS: Int = 3000
 
         /** Does the aspect ratio of the bitmap with insets removed match the bounds. */
         private fun aspectRatiosMatch(

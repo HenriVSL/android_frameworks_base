@@ -195,6 +195,8 @@ import android.se.omapi.SeFrameworkInitializer;
 import android.se.omapi.SeServiceManager;
 import android.security.NetworkSecurityPolicy;
 import android.security.net.config.NetworkSecurityConfigProvider;
+import android.security.gameprops.GamePropsSpoofService;
+import android.security.pif.PlayIntegritySpoofService;
 import android.system.ErrnoException;
 import android.telephony.TelephonyFrameworkInitializer;
 import android.util.AndroidRuntimeException;
@@ -223,6 +225,7 @@ import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.WindowManagerGlobal;
+import android.view.animation.AnimationUtils;
 import android.view.autofill.AutofillId;
 import android.view.autofill.AutofillManager;
 import android.view.autofill.AutofillValue;
@@ -259,6 +262,7 @@ import com.android.internal.os.SomeArgs;
 import com.android.internal.os.logging.MetricsLoggerWrapper;
 import com.android.internal.policy.DecorView;
 import com.android.internal.protolog.ProtoLog;
+import com.android.internal.util.android.FontController;
 import com.android.internal.util.ArrayUtils;
 import com.android.internal.util.FastPrintWriter;
 import com.android.internal.util.Preconditions;
@@ -4806,7 +4810,7 @@ public final class ActivityThread extends ClientTransactionHandler
             return;
         }
         Configuration[] configurations = r.activity.getResources().getResourceConfigurations();
-        if (configurations == null) {
+        if (configurations == null || r.activity.mFinished) {
             return;
         }
         r.mSizeConfigurations = new SizeConfigurationBuckets(configurations);
@@ -5612,8 +5616,25 @@ public final class ActivityThread extends ClientTransactionHandler
             } else {
                 cl = packageInfo.getClassLoader();
             }
-            service = packageInfo.getAppFactory()
-                    .instantiateService(cl, data.info.name, data.intent);
+            try {
+                service = packageInfo.getAppFactory()
+                        .instantiateService(cl, data.info.name, data.intent);
+            } catch (ClassNotFoundException e) {
+                // NativeOnlySandboxedProcessService* is declared android:nativeService="true"
+                // and has no Java class by design: it is meant to run as a native-only service
+                // under the native app zygote prototype. That prototype is disabled here, so the
+                // service falls through to normal Java instantiation and there is no class to
+                // create. Substitute the equivalent regular SandboxedProcessService*, which the
+                // browser is already prepared to fall back to, so the sandboxed renderer starts
+                // instead of crash-looping.
+                final String fallbackName = data.info.name.replace(
+                        ".NativeOnlySandboxedProcessService", ".SandboxedProcessService");
+                if (fallbackName.equals(data.info.name)) {
+                    throw e;
+                }
+                service = packageInfo.getAppFactory()
+                        .instantiateService(cl, fallbackName, data.intent);
+            }
             ContextImpl context = ContextImpl.getImpl(service
                     .createServiceBaseContext(this, packageInfo));
             if (data.info.splitName != null) {
@@ -5663,7 +5684,7 @@ public final class ActivityThread extends ClientTransactionHandler
         Service s = mServices.get(data.token);
         if (DEBUG_SERVICE)
             Slog.v(TAG, "handleBindService s=" + s + " rebind=" + data.rebind);
-        if (s != null) {
+        if (s != null && createData != null) {
             try {
                 data.intent.setExtrasClassLoader(s.getClassLoader());
                 data.intent.prepareToEnterProcess(isProtectedComponent(createData.info),
@@ -5694,7 +5715,7 @@ public final class ActivityThread extends ClientTransactionHandler
     private void handleUnbindService(BindServiceData data) {
         CreateServiceData createData = mServicesData.get(data.token);
         Service s = mServices.get(data.token);
-        if (s != null) {
+        if (s != null && createData != null) {
             try {
                 data.intent.setExtrasClassLoader(s.getClassLoader());
                 data.intent.prepareToEnterProcess(isProtectedComponent(createData.info),
@@ -5802,7 +5823,7 @@ public final class ActivityThread extends ClientTransactionHandler
     private void handleServiceArgs(ServiceArgsData data) {
         CreateServiceData createData = mServicesData.get(data.token);
         Service s = mServices.get(data.token);
-        if (s != null) {
+        if (s != null && createData != null) {
             try {
                 if (data.args != null) {
                     data.args.setExtrasClassLoader(s.getClassLoader());
@@ -6090,12 +6111,13 @@ public final class ActivityThread extends ClientTransactionHandler
                 l.softInputMode = (l.softInputMode
                         & (~WindowManager.LayoutParams.SOFT_INPUT_IS_FORWARD_NAVIGATION))
                         | forwardBit;
-                if (r.activity.mVisibleFromClient) {
-                    ViewManager wm = a.getWindowManager();
-                    View decor = r.window.getDecorView();
-                    wm.updateViewLayout(decor, l);
-                }
             }
+
+            if (r.activity.mVisibleFromClient) {
+                ViewManager wm = a.getWindowManager();
+                View decor = r.window.getDecorView();
+                wm.updateViewLayout(decor, l);
+             }
 
             r.activity.mVisibleFromServer = true;
             mNumVisibleActivities++;
@@ -7083,7 +7105,7 @@ public final class ActivityThread extends ClientTransactionHandler
         final boolean movedToDifferentDisplay = isDifferentDisplay(activity.getDisplayId(),
                 displayId);
         final Configuration currentResConfig = activity.getResources().getConfiguration();
-        final int diff = currentResConfig.diffPublicOnly(newConfig);
+        final int diff = currentResConfig != null ? currentResConfig.diffPublicOnly(newConfig) : 0xffffffff;
         final boolean hasPublicResConfigChange = diff != 0;
         // TODO(b/173090263): Use diff instead after the improvement of AssetManager and
         // ResourcesImpl constructions.
@@ -7292,6 +7314,8 @@ public final class ActivityThread extends ClientTransactionHandler
     public void handleConfigurationChanged(Configuration config, int deviceId) {
         mConfigurationController.handleConfigurationChanged(config);
         updateDeviceIdForNonUIContexts(deviceId);
+
+        FontController.OnConfigurationChanged(getApplication().getResources());
 
         // These are only done to maintain @UnsupportedAppUsage and should be removed someday.
         mCurDefaultDisplayDpi = mConfigurationController.getCurDefaultDisplayDpi();
@@ -8095,6 +8119,9 @@ public final class ActivityThread extends ClientTransactionHandler
         data.info = getPackageInfo(data.appInfo, mCompatibilityInfo, null /* baseLoader */,
                 false /* securityViolation */, true /* includeCode */,
                 false /* registerPackage */, isSdkSandbox);
+
+        FontController.OnConfigurationChanged(data.info.getResources());
+
         if (isSdkSandbox) {
             data.info.setSdkSandboxStorage(data.sdkSandboxClientAppVolumeUuid,
                     data.sdkSandboxClientAppPackage);
@@ -8168,16 +8195,43 @@ public final class ActivityThread extends ClientTransactionHandler
         final ContextImpl appContext = ContextImpl.createAppContext(this, data.info);
         mConfigurationController.updateLocaleListFromAppContext(appContext);
 
+        GamePropsSpoofService gamePropsService = GamePropsSpoofService.getInstance();
+        if (gamePropsService.isEnabled()) {
+            gamePropsService.spoofForPackage(data.appInfo.packageName);
+        }
+
+        if (PlayIntegritySpoofService.isTargetProcess(data.processName)) {
+            PlayIntegritySpoofService pifService = PlayIntegritySpoofService.getInstance();
+            if (pifService.shouldSpoof(data.processName)) {
+                pifService.spoofBuildFields(data.processName);
+                if (pifService.isDroidGuard(data.processName)) {
+                    pifService.spoofProperties();
+                    if (pifService.isSpoofProviderEnabled()) {
+                        pifService.spoofProvider();
+                    }
+                    if (pifService.isSpoofSignatureEnabled()) {
+                        pifService.spoofSignature();
+                    }
+                }
+            }
+        } else if (PlayIntegritySpoofService.isPhotosPackage(data.appInfo.packageName)) {
+            PlayIntegritySpoofService pifService = PlayIntegritySpoofService.getInstance();
+            if (pifService.shouldSpoofPhotos(data.appInfo.packageName)) {
+                pifService.spoofPhotosProps();
+            }
+        }
+
         // Initialize the default http proxy in this process.
         Trace.traceBegin(Trace.TRACE_TAG_ACTIVITY_MANAGER, "Setup proxies");
         try {
             final IBinder b = ServiceManager.getService(Context.CONNECTIVITY_SERVICE);
-            // Defensive check - unlikely to be null on modern (FBE) devices even in Direct Boot
-            // mode, but was possible on older FDE systems.
-            // Slog.wtf will report if this unexpectedly occurs.
-            // TODO(b/463367733): Remove if proven unnecessary by WTF data.
+            // Isolated processes cannot access ConnectivityService. A missing service in
+            // other processes is unexpected on FBE devices, even in Direct Boot mode.
             if (b == null) {
-                Slog.wtf("ActivityThread", "ConnectivityService is null in handleBindApplication!");
+                if (!Process.isIsolated()) {
+                    Slog.wtf("ActivityThread",
+                            "ConnectivityService is null in handleBindApplication!");
+                }
                 Proxy.setHttpProxyConfiguration(null);
             } else {
                 if (android.net.platform.flags.Flags.enableMultiProxySystemPlatform()) {
@@ -8353,6 +8407,17 @@ public final class ActivityThread extends ClientTransactionHandler
                 }
             } catch (RemoteException e) {
                 throw e.rethrowFromSystemServer();
+            }
+        }
+
+        if (!Process.isIsolated()) {
+            try {
+                if (AnimationUtils.sPerfAnimEnabled) {
+                    AnimationUtils.ActivityAnimations.preload();
+                }
+            } catch (Throwable t) {
+                // Preloading is purely an optimization - never let it take down the app.
+                Slog.w(TAG, "Failed to preload activity animations", t);
             }
         }
 
@@ -9285,7 +9350,9 @@ public final class ActivityThread extends ClientTransactionHandler
             RuntimeInit.setApplicationObject(mAppThread.asBinder());
             final IActivityManager mgr = ActivityManager.getService();
             try {
-                mgr.attachApplication(mAppThread, startSeq);
+                if (mgr != null) {
+                    mgr.attachApplication(mAppThread, startSeq);
+                }
             } catch (RemoteException ex) {
                 throw ex.rethrowFromSystemServer();
             }
@@ -9303,8 +9370,11 @@ public final class ActivityThread extends ClientTransactionHandler
                                 + " total=" + (runtime.totalMemory()/1024)
                                 + " used=" + (dalvikUsed/1024));
                         mSomeActivitiesChanged = false;
+                        final IActivityTaskManager atmgr = ActivityTaskManager.getService();
                         try {
-                            ActivityTaskManager.getService().releaseSomeActivities(mAppThread);
+                            if (atmgr != null) {
+                                atmgr.releaseSomeActivities(mAppThread);
+                            }
                         } catch (RemoteException e) {
                             throw e.rethrowFromSystemServer();
                         }

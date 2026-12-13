@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -149,9 +150,10 @@ abstract class MediaPipelineRepository(
 
     private fun listenForLockscreenSettingChanges(scope: CoroutineScope): Job {
         return scope.launch {
-            secureSettings
-                .observerFlow(UserHandle.USER_ALL, Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN)
-                .onStart { emit(Unit) }
+            combine(
+                secureSettings.observerFlow(UserHandle.USER_ALL, Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN).onStart { emit(Unit) },
+                secureSettings.observerFlow(UserHandle.USER_ALL, "infinity_bar_lockscreen_media_enabled").onStart { emit(Unit) }
+            ) { _, _ -> }
                 .map { getMediaLockScreenSetting() }
                 .distinctUntilChanged()
                 .flowOn(backgroundDispatcher)
@@ -161,7 +163,12 @@ abstract class MediaPipelineRepository(
 
     private suspend fun getMediaLockScreenSetting(): Boolean {
         return withContext(backgroundDispatcher) {
-            secureSettings.getBoolForUser(
+            val isInfinityBarMediaEnabled = secureSettings.getBoolForUser(
+                "infinity_bar_lockscreen_media_enabled",
+                false,
+                UserHandle.USER_CURRENT,
+            )
+            !isInfinityBarMediaEnabled && secureSettings.getBoolForUser(
                 Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN,
                 true,
                 UserHandle.USER_CURRENT,

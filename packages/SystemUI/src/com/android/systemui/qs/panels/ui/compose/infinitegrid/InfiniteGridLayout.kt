@@ -18,6 +18,7 @@ package com.android.systemui.qs.panels.ui.compose.infinitegrid
 
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -97,40 +98,48 @@ constructor(
         val squishiness by viewModel.squishinessViewModel.squishiness.collectAsStateWithLifecycle()
         val scope = rememberCoroutineScope()
 
+        val classicStyle = rememberQSPanelStyle()
+        val classicRowSpacing = if (classicStyle) rememberClassicTileRowSpacing() else dimensionResource(R.dimen.qs_tile_margin_vertical)
+
         val bounceables =
             remember(sizedTiles) { List(sizedTiles.size) { BounceableTileViewModel() } }
         val spans by remember(sizedTiles) { derivedStateOf { sizedTiles.fastMap { it.width } } }
-        VerticalSpannedGrid(
-            columns = columns,
-            columnSpacing = dimensionResource(R.dimen.qs_tile_margin_horizontal),
-            rowSpacing = dimensionResource(R.dimen.qs_tile_margin_vertical),
-            spans = spans,
-            keys = { sizedTiles[it].tile.spec },
-            modifier = modifier,
-        ) { spanIndex, column, isFirstInColumn, isLastInColumn ->
-            val it = sizedTiles[spanIndex]
+        CompositionLocalProvider(
+            LocalCustomColorScheme provides rememberCustomColorScheme(),
+            LocalDualTargetTileStyle provides rememberDualTargetTileStyle()
+        ) {
+            VerticalSpannedGrid(
+                columns = columns,
+                columnSpacing = dimensionResource(R.dimen.qs_tile_margin_horizontal),
+                rowSpacing = classicRowSpacing,
+                spans = spans,
+                keys = { sizedTiles[it].tile.spec },
+                modifier = modifier,
+            ) { spanIndex, column, isFirstInColumn, isLastInColumn ->
+                val it = sizedTiles[spanIndex]
 
-            Element(it.tile.spec.toElementKey(), Modifier) {
-                Tile(
-                    tile = it.tile,
-                    iconOnly = iconTilesViewModel.isIconTile(it.tile.spec),
-                    squishiness = { squishiness },
-                    tileHapticsViewModelFactory = tileHapticsViewModelFactory,
-                    coroutineScope = scope,
-                    bounceableInfo =
-                        bounceables.bounceableInfo(
-                            it,
-                            index = spanIndex,
-                            column = column,
-                            columns = columns,
-                            isFirstInRow = isFirstInColumn,
-                            isLastInRow = isLastInColumn,
-                        ),
-                    detailsViewModel = detailsViewModel,
-                    isVisible = listening,
-                    requestToggleTextFeedback = textFeedbackViewModel::requestShowFeedback,
-                    enableRevealEffect = enableRevealEffect,
-                )
+                Element(it.tile.spec.toElementKey(), Modifier) {
+                    Tile(
+                        tile = it.tile,
+                        iconOnly = classicStyle || iconTilesViewModel.isIconTile(it.tile.spec),
+                        squishiness = { squishiness },
+                        tileHapticsViewModelFactory = tileHapticsViewModelFactory,
+                        coroutineScope = scope,
+                        bounceableInfo =
+                            bounceables.bounceableInfo(
+                                it,
+                                index = spanIndex,
+                                column = column,
+                                columns = columns,
+                                isFirstInRow = isFirstInColumn,
+                                isLastInRow = isLastInColumn,
+                            ),
+                        detailsViewModel = detailsViewModel,
+                        isVisible = listening,
+                        requestToggleTextFeedback = textFeedbackViewModel::requestShowFeedback,
+                        enableRevealEffect = enableRevealEffect,
+                    )
+                }
             }
         }
 
@@ -199,38 +208,43 @@ constructor(
             }
         LaunchedEffect(currentTiles, largeTiles) { listState.updateTiles(currentTiles, largeTiles) }
 
-        DefaultEditTileGrid(
-            listState = listState,
-            allTiles = tiles,
-            modifier = modifier,
-            scrollState = scrollState,
-            snapshotViewModel = snapshotViewModel,
-            onStopEditing = onStopEditing,
-            topBarActions = actions,
-        ) { action ->
-            // Opening the dialog doesn't require a snapshot
-            if (action != EditAction.ResetGrid) {
-                snapshotViewModel.takeSnapshot(currentTiles.map { it.tileSpec }, largeTiles)
-            }
+        CompositionLocalProvider(
+            LocalCustomColorScheme provides rememberCustomColorScheme(),
+            LocalDualTargetTileStyle provides rememberDualTargetTileStyle()
+        ) {
+            DefaultEditTileGrid(
+                listState = listState,
+                allTiles = tiles,
+                modifier = modifier,
+                scrollState = scrollState,
+                snapshotViewModel = snapshotViewModel,
+                onStopEditing = onStopEditing,
+                topBarActions = actions,
+            ) { action ->
+                // Opening the dialog doesn't require a snapshot
+                if (action != EditAction.ResetGrid) {
+                    snapshotViewModel.takeSnapshot(currentTiles.map { it.tileSpec }, largeTiles)
+                }
 
-            when (action) {
-                is EditAction.AddTile -> {
-                    onAddTile(action.tileSpec, listState.tileSpecs().size)
-                }
-                is EditAction.InsertTile -> {
-                    onAddTile(action.tileSpec, action.position)
-                }
-                is EditAction.RemoveTile -> {
-                    onRemoveTile(action.tileSpec)
-                }
-                EditAction.ResetGrid -> {
-                    dialogDelegate.showDialog()
-                }
-                is EditAction.ResizeTile -> {
-                    iconTilesViewModel.resize(action.tileSpec, action.toIcon)
-                }
-                is EditAction.SetTiles -> {
-                    onSetTiles(action.tileSpecs)
+                when (action) {
+                    is EditAction.AddTile -> {
+                        onAddTile(action.tileSpec, listState.tileSpecs().size)
+                    }
+                    is EditAction.InsertTile -> {
+                        onAddTile(action.tileSpec, action.position)
+                    }
+                    is EditAction.RemoveTile -> {
+                        onRemoveTile(action.tileSpec)
+                    }
+                    EditAction.ResetGrid -> {
+                        dialogDelegate.showDialog()
+                    }
+                    is EditAction.ResizeTile -> {
+                        iconTilesViewModel.resize(action.tileSpec, action.toIcon)
+                    }
+                    is EditAction.SetTiles -> {
+                        onSetTiles(action.tileSpecs)
+                    }
                 }
             }
         }

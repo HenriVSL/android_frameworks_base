@@ -252,7 +252,12 @@ public class TouchAnimator {
         protected void interpolate(int index, float amount, Object target) {
             float firstFloat = mValues[index - 1];
             float secondFloat = mValues[index];
-            mProperty.set((T) target, firstFloat + (secondFloat - firstFloat) * amount);
+            float val = firstFloat + (secondFloat - firstFloat) * amount;
+            if (mProperty instanceof android.util.FloatProperty) {
+                ((android.util.FloatProperty<T>) mProperty).setValue((T) target, val);
+            } else {
+                mProperty.set((T) target, val);
+            }
         }
     }
 
@@ -270,7 +275,12 @@ public class TouchAnimator {
         protected void interpolate(int index, float amount, Object target) {
             int firstFloat = mValues[index - 1];
             int secondFloat = mValues[index];
-            mProperty.set((T) target, (int) (firstFloat + (secondFloat - firstFloat) * amount));
+            int val = (int) (firstFloat + (secondFloat - firstFloat) * amount);
+            if (mProperty instanceof android.util.IntProperty) {
+                ((android.util.IntProperty<T>) mProperty).setValue((T) target, val);
+            } else {
+                mProperty.set((T) target, val);
+            }
         }
     }
 }

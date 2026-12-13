@@ -400,6 +400,20 @@
     <string name="screenrecord_stop_dialog_message_specific_app">You\'re currently recording <xliff:g id="app_name" example="Photos App">%1$s</xliff:g></string>
     <!-- Button to stop a screen recording [CHAR LIMIT=35] -->
     <string name="screenrecord_stop_dialog_button">Stop recording</string>
+    <string name="dynamic_island_screen_record_short">REC</string>
+    <string name="dynamic_island_screen_record_active">Recording is active</string>
+    <string name="dynamic_island_screen_record_countdown">Starts in %1$ss</string>
+    <string name="dynamic_island_alarm_title">Next alarm</string>
+    <string name="dynamic_island_flashlight_enabled">Enabled</string>
+    <string name="dynamic_island_flashlight_short">ON</string>
+    <string name="dynamic_island_open_action">Open</string>
+    <string name="dynamic_island_open_clock_action">Open clock</string>
+    <string name="dynamic_island_stopwatch_title">Stopwatch</string>
+    <string name="dynamic_island_alarm_active_title">Alarm</string>
+    <string name="dynamic_island_action_snooze">Snooze</string>
+    <string name="dynamic_island_action_lap">Lap</string>
+    <string name="dynamic_island_action_stop">Stop</string>
+    <string name="dynamic_island_action_resume">Resume</string>
 
     <!-- Screen recording should record entire screen [CHAR LIMIT=35] -->
     <string name="screen_record_entire_screen">Entire screen</string>
@@ -1285,6 +1299,20 @@
     <string name="quick_settings_screen_record_start">Start</string>
     <!-- QuickSettings: Text to prompt the user to stop an ongoing recording [CHAR LIMIT=20] -->
     <string name="quick_settings_screen_record_stop">Stop</string>
+    <!-- QuickSettings: Screenshot tile [CHAR LIMIT=NONE] -->
+    <string name="quick_settings_screenshot_label">Screenshot</string>
+    <!-- QuickSettings: Profiles tile [CHAR LIMIT=NONE] -->
+    <string name="quick_settings_profiles_label">Profiles</string>
+    <!-- QuickSettings: VPN tile [CHAR LIMIT=NONE] -->
+    <string name="quick_settings_vpn_label">VPN</string>
+    <!-- QuickSettings: USB Tether tile [CHAR LIMIT=NONE] -->
+    <string name="quick_settings_usb_tether_label">USB tether</string>
+    <!-- QuickSettings: Power share tile [CHAR LIMIT=NONE] -->
+    <string name="quick_settings_powershare_label">Power share</string>
+    <!-- QuickSettings: Caffeine tile [CHAR LIMIT=NONE] -->
+    <string name="quick_settings_caffeine_label">Caffeine</string>
+    <!-- QuickSettings: Reading mode tile [CHAR LIMIT=NONE] -->
+    <string name="quick_settings_reading_mode">Reading mode</string>
 
     <!-- QuickSettings: Record Issue tile [CHAR LIMIT=NONE] -->
     <string name="qs_record_issue_label">Record Issue</string>
@@ -2379,6 +2407,13 @@
     <string name="accessibility_status_bar_satellite_available">Satellite, connection available</string>
     <!-- Accessibility label for the SAT symbol on the status bar [CHAR LIMIT=NONE] -->
     <string name="accessibility_status_bar_satellite_symbol">Satellite</string>
+    
+    <!-- Accessibility label for the VoLTE status bar icon [CHAR LIMIT=NONE] -->
+    <string name="accessibility_status_bar_volte">VoLTE</string>
+    <!-- Accessibility label for the VoWiFi status bar icon [CHAR LIMIT=NONE] -->
+    <string name="accessibility_status_bar_vowifi">Wi-Fi calling</string>
+    <!-- Accessibility label for the VoNR status bar icon [CHAR LIMIT=NONE] -->
+    <string name="accessibility_status_bar_vonr">VoNR</string>
 
     <!-- Text displayed indicating that the user is connected to a satellite signal. -->
     <string name="satellite_connected_carrier_text">Satellite SOS</string>

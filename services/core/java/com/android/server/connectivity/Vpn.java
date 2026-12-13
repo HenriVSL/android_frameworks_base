@@ -19,6 +19,7 @@ package com.android.server.connectivity;
 import static android.Manifest.permission.BIND_VPN_SERVICE;
 import static android.Manifest.permission.CONTROL_VPN;
 import static android.content.pm.PackageManager.PERMISSION_GRANTED;
+import static android.net.ConnectivitySettingsManager.PRIVATE_DNS_MODE_OFF;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN;
 import static android.net.NetworkCapabilities.TRANSPORT_CELLULAR;
@@ -56,6 +57,7 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.UserInfo;
 import android.net.ConnectivityDiagnosticsManager;
 import android.net.ConnectivityManager;
+import android.net.ConnectivitySettingsManager;
 import android.net.INetd;
 import android.net.INetworkManagementEventObserver;
 import android.net.Ikev2VpnProfile;
@@ -751,12 +753,14 @@ public class Vpn {
                         mVpnConnectivityMetrics.resetMetrics();
                     }
                 }
+                maybeRestoreDNS();
                 break;
             case CONNECTING:
                 if (null != mNetworkAgent) {
                     throw new IllegalStateException("VPN can only go to CONNECTING state when"
                             + " the agent is null.");
                 }
+                maybeRestrictDNS();
                 break;
             default:
                 throw new IllegalArgumentException("Illegal state argument " + detailedState);
@@ -1153,13 +1157,8 @@ public class Vpn {
             if (alwaysOnPackage == null) {
                 return true;
             }
-            // Remove always-on VPN if it's not supported.
             if (!isAlwaysOnPackageSupported(alwaysOnPackage)) {
-                // Do not remove the always-on setting due to the restricted ability in safe mode.
-                // The always-on VPN can then start after the device reboots to normal mode.
-                if (!mContext.getPackageManager().isSafeMode()) {
-                    setAlwaysOnPackage(null, false, null);
-                }
+                Log.i(TAG, "startAlwaysOnVpn: isAlwaysOnPackageSupported returned false for " + alwaysOnPackage, new Throwable());
                 return false;
             }
             // Skip if the service is already established. This isn't bulletproof: it's not bound
@@ -1730,6 +1729,34 @@ public class Vpn {
 
     private void agentDisconnect() {
         updateState(DetailedState.DISCONNECTED, "agentDisconnect");
+    }
+
+    @GuardedBy("this")
+    private void maybeRestrictDNS() {
+        BinderUtils.withCleanCallingIdentity(() -> {
+            final boolean isEnforceDns = mSystemServices.settingsSecureGetIntForUser(
+                    Settings.Secure.VPN_ENFORCE_DNS, 0, mUserId) == 1;
+            final int mode = ConnectivitySettingsManager.getPrivateDnsMode(mUserIdContext);
+            if (!isEnforceDns || mode == PRIVATE_DNS_MODE_OFF) return;
+            // Store current private DNS mode
+            mSystemServices.settingsSecurePutIntForUser(
+                    Settings.Secure.VPN_ENFORCE_DNS_STORE, mode, mUserId);
+            // Disable private DNS
+            ConnectivitySettingsManager.setPrivateDnsMode(mUserIdContext, PRIVATE_DNS_MODE_OFF);
+        });
+    }
+
+    @GuardedBy("this")
+    private void maybeRestoreDNS() {
+        BinderUtils.withCleanCallingIdentity(() -> {
+            final int mode = mSystemServices.settingsSecureGetIntForUser(
+                    Settings.Secure.VPN_ENFORCE_DNS_STORE, -1, mUserId);
+            if (mode == -1) return;
+            // Restore previous private DNS mode
+            ConnectivitySettingsManager.setPrivateDnsMode(mUserIdContext, mode);
+            mSystemServices.settingsSecurePutIntForUser(
+                    Settings.Secure.VPN_ENFORCE_DNS_STORE, -1, mUserId);
+        });
     }
 
     @GuardedBy("this")

@@ -393,7 +393,7 @@ public class ToastUITest extends SysuiTestCase {
     }
 
     @Test
-    public void testShowToast_targetsS_twoLineLimit_noAppIcon()
+    public void testShowToast_targetsS_fiveLineLimit_noAppIcon()
             throws PackageManager.NameNotFoundException {
         // GIVEN the application targets S
         ApplicationInfo applicationInfo = new ApplicationInfo();
@@ -405,10 +405,10 @@ public class ToastUITest extends SysuiTestCase {
         mToastUI.showToast(UID_1, PACKAGE_NAME_1, TOKEN_1, TEXT, WINDOW_TOKEN_1, Toast.LENGTH_LONG,
                 mCallback, Display.DEFAULT_DISPLAY);
 
-        // THEN the view is limited to 2 lines
+        // THEN the view is limited to 5 lines
         assertThat(((TextView) mToastUI.mToast.getView()
                 .findViewById(com.android.systemui.res.R.id.text))
-                .getMaxLines()).isEqualTo(2);
+                .getMaxLines()).isEqualTo(5);
     }
 
     @Test

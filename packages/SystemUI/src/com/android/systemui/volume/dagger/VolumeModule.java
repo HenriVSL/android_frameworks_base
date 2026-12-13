@@ -31,6 +31,10 @@ import com.android.systemui.volume.dialog.dagger.factory.VolumeDialogPluginCompo
 import com.android.systemui.volume.panel.dagger.VolumePanelComponent;
 import com.android.systemui.volume.panel.dagger.factory.VolumePanelComponentFactory;
 
+import com.android.systemui.axion.volume.AxionVolumeDialogPlugin;
+import com.android.systemui.axion.volume.dagger.AxionVolumeSubcomponentModule;
+import com.android.systemui.volume.VolumeDialogDelegator;
+
 import dagger.Binds;
 import dagger.Module;
 import dagger.multibindings.ClassKey;
@@ -46,6 +50,7 @@ import dagger.multibindings.IntoSet;
                 CaptioningModule.class,
                 MediaDevicesModule.class,
                 SpatializerModule.class,
+                AxionVolumeSubcomponentModule.class,
         },
         subcomponents = {
                 VolumePanelComponent.class,
@@ -86,5 +91,5 @@ public interface VolumeModule {
             VolumeDialogPluginComponent.Factory impl);
 
     @Binds
-    VolumeDialog bindVolumeDialog(VolumeDialogPlugin impl);
+    VolumeDialog bindVolumeDialog(VolumeDialogDelegator impl);
 }

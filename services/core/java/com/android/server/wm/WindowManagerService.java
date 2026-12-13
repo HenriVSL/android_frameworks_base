@@ -806,6 +806,9 @@ public class WindowManagerService extends IWindowManager.Stub
     WindowManagerInternal.OnHardKeyboardStatusChangeListener mHardKeyboardStatusChangeListener;
     WindowManagerInternal.OnImeRequestedChangedListener mOnImeRequestedChangedListener;
 
+    private ArraySet<WindowManagerInternal.DisplaySecureContentListener>
+            mDisplaySecureContentListeners = new ArraySet<>();
+
     SettingsObserver mSettingsObserver;
     final EmbeddedWindowController mEmbeddedWindowController;
     final AnrController mAnrController;
@@ -829,6 +832,8 @@ public class WindowManagerService extends IWindowManager.Stub
 
     final TrustedPresentationListenerController mTrustedPresentationListenerController =
             new TrustedPresentationListenerController();
+            
+    private boolean mShouldHideScreenCapture;
 
     @VisibleForTesting
     final class SettingsObserver extends ContentObserver {
@@ -862,6 +867,8 @@ public class WindowManagerService extends IWindowManager.Stub
                 Settings.Global.MAXIMUM_OBSCURING_OPACITY_FOR_TOUCH);
         private final Uri mDevelopmentOverrideDesktopExperienceUri = Settings.Global.getUriFor(
                 Settings.Global.DEVELOPMENT_OVERRIDE_DESKTOP_EXPERIENCE_FEATURES);
+        private final Uri mHideScreenCaptureUri = Settings.System.getUriFor(
+                "hide_screen_capture_status");
 
         public SettingsObserver() {
             super(new Handler());
@@ -897,6 +904,8 @@ public class WindowManagerService extends IWindowManager.Stub
             resolver.registerContentObserver(mMaximumObscuringOpacityForTouchUri, false, this,
                     UserHandle.USER_ALL);
             resolver.registerContentObserver(mDevelopmentOverrideDesktopExperienceUri, false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(mHideScreenCaptureUri, false, this,
                     UserHandle.USER_ALL);
         }
 
@@ -935,6 +944,11 @@ public class WindowManagerService extends IWindowManager.Stub
                 updateMaximumObscuringOpacityForTouch();
                 return;
             }
+            
+            if (mHideScreenCaptureUri.equals(uri)) {
+                updateHideScreenCapture();
+                return;
+            }
 
             if (mDisableSecureWindowsUri.equals(uri)) {
                 updateDisableSecureWindows();
@@ -969,6 +983,7 @@ public class WindowManagerService extends IWindowManager.Stub
         void loadSettings() {
             updateMaximumObscuringOpacityForTouch();
             updateDisableSecureWindows();
+            updateHideScreenCapture();
             updateMagnifyIme();
         }
 
@@ -982,6 +997,11 @@ public class WindowManagerService extends IWindowManager.Stub
                 mMaximumObscuringOpacityForTouch =
                         InputSettings.DEFAULT_MAXIMUM_OBSCURING_OPACITY_FOR_TOUCH;
             }
+        }
+        
+        void updateHideScreenCapture() {
+            mShouldHideScreenCapture = Settings.System.getIntForUser(mContext.getContentResolver(),
+                "hide_screen_capture_status", 0, UserHandle.USER_CURRENT) != 0;
         }
 
         void disableForceDesktopModeOnExternalDisplays() {
@@ -5976,6 +5996,15 @@ public class WindowManagerService extends IWindowManager.Stub
         }
     }
 
+    void notifyDisplaySecureContentChange(int displayId, boolean hasSecureWindowOnScreen) {
+        synchronized (mGlobalLock) {
+            mDisplaySecureContentListeners.forEach((listener) -> {
+                listener.onDisplayHasSecureWindowOnScreenChanged(
+                        displayId, hasSecureWindowOnScreen);
+            });
+        }
+    }
+
     // -------------------------------------------------------------
     // Input Events and Focus Management
     // -------------------------------------------------------------
@@ -9624,6 +9653,20 @@ public class WindowManagerService extends IWindowManager.Stub
             }
             WindowManagerService.this.requestAssistScreenshotInternal(receiver, displayId);
         }
+
+        @Override
+        public void registerDisplaySecureContentListener(DisplaySecureContentListener listener) {
+            synchronized (mGlobalLock) {
+                mDisplaySecureContentListeners.add(listener);
+            }
+        }
+
+        @Override
+        public void unregisterDisplaySecureContentListener(DisplaySecureContentListener listener) {
+            synchronized (mGlobalLock) {
+                mDisplaySecureContentListeners.remove(listener);
+            }
+        }
     }
 
     /** Called to inform window manager if non-Vr UI shoul be disabled or not. */
@@ -10096,7 +10139,7 @@ public class WindowManagerService extends IWindowManager.Stub
         if (hasFlags(addedPrivateFlags,
                 (PRIVATE_FLAG_IS_ROUNDED_CORNERS_OVERLAY| PRIVATE_FLAG_TRUSTED_OVERLAY))
                 && !hasPermission(android.Manifest.permission.INTERNAL_SYSTEM_WINDOW,
-                    callingUid, callingPid)) {
+                    callingPid, callingUid)) {
             Slog.w(TAG, "Removing PRIVATE_FLAG_IS_ROUNDED_CORNERS_OVERLAY or"
                     + " PRIVATE_FLAG_TRUSTED_OVERLAY from '" + windowName
                     + "' because it doesn't have INTERNAL_SYSTEM_WINDOW permission");
@@ -10104,8 +10147,8 @@ public class WindowManagerService extends IWindowManager.Stub
                     ~(PRIVATE_FLAG_IS_ROUNDED_CORNERS_OVERLAY | PRIVATE_FLAG_TRUSTED_OVERLAY);
         }
         if (hasFlags(addedPrivateFlags, LayoutParams.PRIVATE_FLAG_INTERCEPT_GLOBAL_DRAG_AND_DROP)
-                && !hasPermission(android.Manifest.permission.MANAGE_ACTIVITY_TASKS, callingUid,
-                    callingPid)) {
+                && !hasPermission(android.Manifest.permission.MANAGE_ACTIVITY_TASKS, callingPid,
+                    callingUid)) {
             Slog.w(TAG, "Removing PRIVATE_FLAG_INTERCEPT_GLOBAL_DRAG_AND_DROP from '"
                 + windowName + "' because it doesn't have MANAGE_ACTIVITY_TASKS permission");
             sanitizedFlags &= ~LayoutParams.PRIVATE_FLAG_INTERCEPT_GLOBAL_DRAG_AND_DROP;
@@ -11177,6 +11220,7 @@ public class WindowManagerService extends IWindowManager.Stub
             throw new SecurityException("Requires STATUS_BAR_SERVICE permission");
         }
         synchronized (mGlobalLock) {
+            if (mShouldHideScreenCapture) return new ArrayList<>();
             final DisplayContent displayContent = mRoot.getDisplayContent(displayId);
             if (displayContent == null) {
                 return new ArrayList<>();
@@ -11459,6 +11503,9 @@ public class WindowManagerService extends IWindowManager.Stub
     @EnforcePermission(android.Manifest.permission.DETECT_SCREEN_RECORDING)
     @Override
     public boolean registerScreenRecordingCallback(IScreenRecordingCallback callback) {
+        if (mShouldHideScreenCapture) {
+            return false;
+        }
         registerScreenRecordingCallback_enforcePermission();
         return mScreenRecordingCallbackController.register(callback);
     }
@@ -11471,6 +11518,9 @@ public class WindowManagerService extends IWindowManager.Stub
     }
 
     void onProcessActivityVisibilityChanged(int uid, boolean visible) {
+        if (mShouldHideScreenCapture) {
+            return;
+        }
         mScreenRecordingCallbackController.onProcessActivityVisibilityChanged(uid, visible);
     }
 
@@ -11486,7 +11536,8 @@ public class WindowManagerService extends IWindowManager.Stub
     }
 
     boolean getDisableSecureWindows() {
-        return mDisableSecureWindows;
+        return Settings.Global.getInt(mContext.getContentResolver(),
+                Settings.Global.WINDOW_IGNORE_SECURE, 0) == 1 || mDisableSecureWindows;
     }
 
     /**

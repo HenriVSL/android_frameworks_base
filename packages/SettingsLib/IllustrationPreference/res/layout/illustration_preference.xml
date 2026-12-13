@@ -39,7 +39,8 @@
             android:layout_height="wrap_content"
             android:layout_gravity="center"
             android:adjustViewBounds="true"
-            android:src="@drawable/protection_background"/>
+            android:src="@drawable/protection_background"
+            />
 
         <ImageView
             android:id="@+id/background_view_tablet"
@@ -57,6 +58,7 @@
             android:layout_gravity="center"
             android:maxWidth="@dimen/settingslib_illustration_width"
             android:maxHeight="@dimen/settingslib_illustration_height"
+            android:layout_marginBottom="20dp"
             android:adjustViewBounds="true"/>
 
         <FrameLayout

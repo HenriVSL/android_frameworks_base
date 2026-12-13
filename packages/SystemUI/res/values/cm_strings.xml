@@ -57,6 +57,12 @@
     <string name="status_bar_icons_title">Status bar icons</string>
 
     <!-- Custom QS tiles -->
+    
+    <!-- Infinity Memory Boost QS tile -->
+    <string name="quick_settings_infinity_memoryboost_label">Memory Boost</string>
+    <string name="quick_settings_infinity_memoryboost_toast">Freed %1$d MB of RAM</string>
+    <string name="quick_settings_infinity_memoryboost_no_ram">No RAM to free currently</string>
+
     <!-- Ambient display QS tile -->
     <string name="quick_settings_ambient_display_label">Ambient display</string>
     <string name="accessibility_quick_settings_ambient_display_off">Ambient display off.</string>
@@ -92,13 +98,11 @@
     <string name="accessibility_quick_settings_sync_off">Sync off.</string>
     <string name="accessibility_quick_settings_sync_on">Sync on.</string>
 
-    <!-- System Profiles QS tile -->
-    <string name="quick_settings_profiles_label">System profiles</string>
-    <string name="accessibility_quick_settings_profiles_off">Profiles off.</string>
-    <string name="accessibility_quick_settings_profiles">Profile: <xliff:g id="profile" example="Default">%s</xliff:g>.</string>
-
     <!-- USB tethering QS tile -->
     <string name="quick_settings_usb_tether_label">USB tethering</string>
+
+    <!-- Profiles -->
+    <string name="quick_settings_profiles_label">System profiles</string>
 
     <!-- VPN QS tile -->
     <string name="quick_settings_vpn_label">VPN</string>

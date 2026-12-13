@@ -230,7 +230,7 @@ constructor(
             val default: Int? = cc.get(CameraCharacteristics.FLASH_INFO_STRENGTH_DEFAULT_LEVEL)
             val max: Int? = cc.get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL)
             if (default != null) {
-                defaultEnabledLevelForUser[currentUserId] = default
+                defaultEnabledLevelForUser[currentUserId] = max ?: default
             }
             flashlightInfo.emit(
                 FlashlightInfo.Supported.LoadedSuccessfully(selectedId, default, max)
@@ -470,8 +470,9 @@ constructor(
 
     private val initialDefaultLevel: Int
         get() =
-            (flashlightInfo.value as? FlashlightInfo.Supported.LoadedSuccessfully)?.defaultLevel
-                ?: BASE_TORCH_LEVEL
+            (flashlightInfo.value as? FlashlightInfo.Supported.LoadedSuccessfully)?.let {
+                it.maxLevel ?: it.defaultLevel
+            } ?: BASE_TORCH_LEVEL
 
     private val currentUserId: Int
         get() = userRepo.selectedUser.value.userInfo.id

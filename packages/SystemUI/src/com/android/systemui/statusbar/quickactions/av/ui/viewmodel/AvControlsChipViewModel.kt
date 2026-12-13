@@ -39,7 +39,7 @@ class AvControlsChipViewModel
 @AssistedInject
 constructor(
     @DisplayAware avControlsChipInteractor: AvControlsChipInteractor,
-    private val popupViewModelFactory: AvControlsPopupViewModel.Factory,
+    val popupViewModelFactory: AvControlsPopupViewModel.Factory,
 ) : StatusBarPopupChipViewModel, HydratedActivatable() {
     companion object {
         val CAMERA_DRAWABLE: Int = R.drawable.av_controls_chip_camera

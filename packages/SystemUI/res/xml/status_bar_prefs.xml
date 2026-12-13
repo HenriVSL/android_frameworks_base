@@ -57,12 +57,13 @@
         android:key="bluetooth"
         android:title="@string/quick_settings_bluetooth_label" />
 
-    <com.android.systemui.tuner.StatusBarSwitch
-        android:icon="@drawable/ic_statusbar_camera"
-        android:key="cameratoggle"
-        android:title="@string/quick_settings_camera_label" />
-
     <!-- nfc -->
+    <com.android.systemui.tuner.StatusBarSwitch
+        android:icon="@drawable/ic_statusbar_nfc"
+        android:key="nfc"
+        android:persistent="false"
+        android:title="@string/status_bar_nfc" />
+
     <!-- tty -->
     <!-- speakerphone -->
 
@@ -96,11 +97,64 @@
         android:key="mobile"
         android:title="@string/quick_settings_cellular_detail_title" />
 
+    <com.android.systemui.tuner.TunerSwitch
+        android:icon="@drawable/ic_statusbar_data_disabled"
+        android:key="system:data_disabled_icon"
+        android:title="@string/data_disabled_icon_title"
+        sysui:defValue="false" />
+
+    <com.android.systemui.tuner.StatusBarSwitch
+        android:icon="@drawable/ic_statusbar_data_saver"
+        android:key="data_saver"
+        android:title="@string/status_bar_data_saver" />
+
+    <com.android.systemui.tuner.StatusBarSwitch
+        android:icon="@drawable/ic_statusbar_phone"
+        android:key="call_strength"
+        android:title="@string/status_bar_call_strength" />
+
     <com.android.systemui.tuner.StatusBarSwitch
         android:icon="@drawable/ic_statusbar_airplanemode"
         android:key="airplane"
         android:title="@string/status_bar_airplane" />
 
+    <com.android.systemui.tuner.StatusBarSwitch
+        android:icon="@drawable/ic_statusbar_roaming"
+        android:key="roaming"
+        android:title="@string/status_bar_roaming" />
+
+    <com.android.systemui.tuner.TunerSwitch
+        android:icon="@drawable/ic_statusbar_fourg"
+        android:key="system:show_fourg_icon"
+        android:title="@string/fourg_icon_title"
+        sysui:defValue="false" />
+
+    <com.android.systemui.tuner.TunerSwitch
+        android:icon="@drawable/ic_signal"
+        android:key="system:disable_stacked_mobile_icons"
+        android:title="@string/disable_stacked_mobile_icons_title"
+        sysui:defValue="false" />
+
+    <com.android.systemui.tuner.TunerSwitch
+        android:icon="@drawable/ic_statusbar_small_mobile_data_tuner"
+        android:key="system:small_mobile_data"
+        android:title="@string/status_bar_small_mobile_data_title"
+        sysui:defValue="false" />
+
+    <com.android.systemui.tuner.StatusBarSwitch
+        android:key="volte"
+        android:title="@string/status_bar_volte_icon_title"
+        android:icon="@drawable/ic_statusbar_volte_tuner" />
+
+    <com.android.systemui.tuner.StatusBarSwitch
+        android:key="vonr"
+        android:title="@string/status_bar_vonr_icon_title"
+        android:icon="@drawable/ic_statusbar_vonr_tuner" />
+
+    <com.android.systemui.tuner.StatusBarSwitch
+        android:key="vowifi"
+        android:title="@string/status_bar_vowifi_icon_title"
+        android:icon="@drawable/ic_statusbar_vowifi_tuner" />
     <!-- other weird signal stuff -->
 
     <com.android.systemui.tuner.StatusBarSwitch
@@ -109,7 +163,7 @@
         android:title="@string/legacy_vpn_name" />
 
     <com.android.systemui.tuner.StatusBarSwitch
-        android:icon="@*android:drawable/ic_battery"
+        android:icon="@drawable/ic_statusbar_battery"
         android:key="battery"
         android:title="@string/battery" />
 

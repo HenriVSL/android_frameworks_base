@@ -36,18 +36,20 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Fragment;
 import android.content.res.Resources;
-import android.database.ContentObserver;
 import android.graphics.Insets;
 import android.graphics.Rect;
 import android.graphics.Region;
-import android.os.Handler;
-import android.os.UserHandle;
+import android.provider.Settings;
+import android.hardware.power.Boost;
+import android.os.PowerManagerInternal;
+import android.os.SystemClock;
 import android.util.IndentingPrintWriter;
 import android.util.Log;
 import android.util.MathUtils;
 import android.view.Display;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
+import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -67,6 +69,7 @@ import com.android.internal.logging.MetricsLogger;
 import com.android.internal.logging.nano.MetricsProto;
 import com.android.internal.policy.ScreenDecorationsUtils;
 import com.android.internal.policy.SystemBarUtils;
+import com.android.server.LocalServices;
 import com.android.systemui.DejankUtils;
 import com.android.systemui.Dumpable;
 import com.android.systemui.Flags;
@@ -97,10 +100,12 @@ import com.android.systemui.statusbar.QsFrameTranslateController;
 import com.android.systemui.statusbar.StatusBarState;
 import com.android.systemui.statusbar.gesture.StatusBarLongPressGestureDetector;
 import com.android.systemui.statusbar.notification.domain.interactor.ActiveNotificationsInteractor;
+import com.android.systemui.statusbar.notification.row.ExpandableNotificationRow;
 import com.android.systemui.statusbar.notification.stack.AmbientState;
 import com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout;
 import com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayoutController;
 import com.android.systemui.statusbar.notification.stack.StackStateAnimator;
+import com.android.systemui.statusbar.NTForbiddenSwipeDownQSController;
 import com.android.systemui.statusbar.phone.KeyguardBypassController;
 import com.android.systemui.statusbar.phone.KeyguardStatusBarView;
 import com.android.systemui.statusbar.phone.LightBarController;
@@ -111,10 +116,17 @@ import com.android.systemui.statusbar.phone.StatusBarKeyguardViewManager;
 import com.android.systemui.statusbar.policy.CastController;
 import com.android.systemui.statusbar.policy.KeyguardStateController;
 import com.android.systemui.statusbar.policy.SplitShadeStateController;
-import com.android.systemui.user.domain.interactor.SelectedUserInteractor;
+import com.android.systemui.tuner.TunerService;
 import com.android.systemui.util.LargeScreenUtils;
+import com.android.systemui.util.ScrimUtils;
 import com.android.systemui.util.kotlin.JavaAdapter;
 import com.android.systemui.utils.windowmanager.WindowManagerProvider;
+
+import com.axion.applocker.AxAppLockerHelper;
+import com.android.systemui.statusbar.notification.row.ExpandableNotificationRow;
+import com.android.systemui.statusbar.notification.collection.NotificationEntry;
+import android.service.notification.StatusBarNotification;
+import android.view.View;
 
 import lineageos.providers.LineageSettings;
 
@@ -135,6 +147,23 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
     public static final String TAG = "QuickSettingsController";
 
     public static final int SHADE_BACK_ANIM_SCALE_MULTIPLIER = 100;
+
+    private static final String STATUS_BAR_QUICK_QS_PULLDOWN =
+            "lineagesystem:" + LineageSettings.System.STATUS_BAR_QUICK_QS_PULLDOWN;
+    private static final String QS_SPLIT_SHADE_SETTING =
+            "system:" + Settings.System.QS_SPLIT_SHADE;
+    private static final String NOTIFICATION_ROW_TRANSPARENCY =
+            Settings.Secure.NOTIFICATION_ROW_TRANSPARENCY;
+    private static final String NOTIFICATION_ROW_TRANSPARENCY_LOCKSCREEN =
+            Settings.Secure.NOTIFICATION_ROW_TRANSPARENCY_LOCKSCREEN;
+    private static final int QS_HEAVY_NOTIFICATION_COUNT = 5;
+    private static final long QS_INTERACTION_BOOST_MIN_INTERVAL_HEAVY_MS = 350L;
+    private static final long QS_INTERACTION_BOOST_MIN_INTERVAL_LIGHT_MS = 700L;
+    private static final long QS_INTERACTION_BOOST_MIN_INTERVAL_NO_CONTENT_MS = 1200L;
+    private static final int QS_INTERACTION_BOOST_MIN_DURATION_MS = 120;
+    private static final int QS_INTERACTION_BOOST_MAX_DURATION_NO_CONTENT_MS = 240;
+    private static final int QS_INTERACTION_BOOST_MAX_DURATION_LIGHT_MS = 420;
+    private static final int QS_INTERACTION_BOOST_MAX_DURATION_MS = 700;
 
     private QS mQs;
     private final PerDisplayRepository<ReferenceSysUIDisplaySubcomponent>
@@ -181,6 +210,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
     private final AccessibilityManager mAccessibilityManager;
     private final MetricsLogger mMetricsLogger;
     private final Resources mResources;
+    private final TunerService mTunerService;
 
     /** Whether the notifications are displayed full width (no margins on the side). */
     private boolean mIsFullWidth;
@@ -243,6 +273,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
     private boolean mExpansionFromOverscroll;
     private boolean mExpansionEnabledPolicy = true;
     private boolean mExpansionEnabledAmbient = true;
+    private long mLastInteractionBoostUptime = -QS_INTERACTION_BOOST_MIN_INTERVAL_LIGHT_MS;
     private float mQuickQsHeaderHeight;
     private boolean mLastMediaVisibility = false;
     /**
@@ -299,7 +330,16 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
     private long mNotificationBoundsAnimationDuration;
 
     private int mOneFingerQuickSettingsIntercept;
-    private final ContentObserver mOneFingerQuickSettingsInterceptObserver;
+    private boolean mQsSplitShadeEnabledLegacy;
+    private boolean isQsSplitShadeEnabledLegacy() {
+    if (!mQsSplitShadeEnabledLegacy) {
+        return false;
+    }
+    return mResources == null
+            || mResources.getConfiguration().orientation
+            != android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+    }
+    private boolean mSwipeInProgress = false;
 
     private final Region mInterceptRegion = new Region();
     /** The end bounds of a clipping animation. */
@@ -371,7 +411,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
             Lazy<CommunalTransitionViewModel> communalTransitionViewModelLazy,
             Lazy<LargeScreenHeaderHelper> largeScreenHeaderHelperLazy,
             WindowManagerProvider windowManagerProvider,
-            SelectedUserInteractor selectedUserInteractor
+            TunerService tunerService
     ) {
         mDisplaySubcomponentRepository = displaySubcomponentRepository;
         mShadeDisplaysInteractorLazy = shadeDisplaysInteractorLazy;
@@ -421,18 +461,9 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         mActiveNotificationsInteractor = activeNotificationsInteractor;
         mCommunalTransitionViewModelLazy = communalTransitionViewModelLazy;
         mJavaAdapter = javaAdapter;
+        mTunerService = tunerService;
 
         mLockscreenShadeTransitionController.addCallback(new LockscreenShadeTransitionCallback());
-
-        mOneFingerQuickSettingsInterceptObserver = new ContentObserver(null) {
-            @Override
-            public void onChange(boolean selfChange) {
-                mOneFingerQuickSettingsIntercept = LineageSettings.System.getIntForUser(
-                        mPanelView.getContext().getContentResolver(),
-                        LineageSettings.System.STATUS_BAR_QUICK_QS_PULLDOWN, 0,
-                        selectedUserInteractor.getSelectedUserId());
-            }
-        };
 
         dumpManager.registerDumpable(this);
 
@@ -481,9 +512,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
 
     void updateResources() {
         mSplitShadeEnabled = mSplitShadeStateController.shouldUseSplitNotificationShade(mResources);
-        if (mQs != null) {
-            mQs.setInSplitShade(mSplitShadeEnabled);
-        }
+        updateQsSplitShadeState();
         mSplitShadeNotificationsScrimMarginBottom =
                 mResources.getDimensionPixelSize(
                         R.dimen.split_shade_notifications_scrim_margin_bottom);
@@ -557,7 +586,8 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
 
     boolean isExpansionEnabled() {
         return mExpansionEnabledPolicy && mExpansionEnabledAmbient
-            && !isRemoteInputActiveWithKeyboardUp();
+            && !isRemoteInputActiveWithKeyboardUp()
+            && !NTForbiddenSwipeDownQSController.get(mPanelView.getContext()).getForbiddenSwipeDownQS();
     }
 
     /** */
@@ -633,22 +663,37 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                         MotionEvent.BUTTON_SECONDARY) || event.isButtonPressed(
                         MotionEvent.BUTTON_TERTIARY));
 
-        final float w = mQs.getView().getMeasuredWidth();
+        final float w = mPanelView != null ? mPanelView.getMeasuredWidth() : (mQs != null && mQs.getView() != null ? mQs.getView().getMeasuredWidth() : 0);
         final float x = event.getX();
         float region = w * 1.f / 4.f; // TODO overlay region fraction?
         boolean showQsOverride = false;
 
-        switch (mOneFingerQuickSettingsIntercept) {
-            case 1: // Right side pulldown
-                showQsOverride = mQs.getView().isLayoutRtl() ? x < region : w - region < x;
-                break;
-            case 2: // Left side pulldown
-                showQsOverride = mQs.getView().isLayoutRtl() ? w - region < x : x < region;
-                break;
+        final boolean isRtl = mPanelView != null && mPanelView.isLayoutRtl();
+
+        if (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE) {
+            float halfRegion = w * 1.f / 2.f;
+            showQsOverride = isRtl ? x < halfRegion : w - halfRegion < x;
+        } else {
+            switch (mOneFingerQuickSettingsIntercept) {
+                case 1: // Right side pulldown
+                    showQsOverride = isRtl ? x < region : w - region < x;
+                    break;
+                case 2: // Left side pulldown
+                    showQsOverride = isRtl ? w - region < x : x < region;
+                    break;
+                case 3: // pull down anywhere
+                    showQsOverride = true;
+                    break;
+            }
+            showQsOverride &= mBarState == StatusBarState.SHADE;
         }
-        showQsOverride &= mBarState == StatusBarState.SHADE;
 
         return twoFingerDrag || showQsOverride || stylusButtonClickDrag || mouseButtonClickDrag;
+    }
+
+    @Override
+    public boolean getSplitShadeEnabledLegacy() {
+        return isQsSplitShadeEnabledLegacy();
     }
 
     @Override
@@ -738,7 +783,8 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         boolean keyguardShowing = mBarState == KEYGUARD;
         if (!isExpansionEnabled() || mCollapsedOnDown || (keyguardShowing
                 && mKeyguardBypassController.getBypassEnabled() && !Flags.expandQsBypassEnabled())
-                || mSplitShadeEnabled) {
+                || mSplitShadeEnabled
+                || (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE)) {
             return false;
         }
         int headerTop, headerBottom;
@@ -769,7 +815,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
 
     /** Returns amount header should be translated */
     private float getHeaderTranslation() {
-        if (mSplitShadeEnabled) {
+        if (mSplitShadeEnabled || (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE)) {
             // in split shade QS don't translate, just (un)squish and overshoot
             return 0;
         }
@@ -980,8 +1026,24 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         }
     }
 
+    private void updateQsSplitShadeState() {
+        if (mQs != null) {
+            mQs.setInSplitShade(mSplitShadeEnabled || (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE));
+        }
+    }
+
+    public android.view.ViewGroup getQsFrame() {
+        return mQsFrame;
+    }
+
+    public void setSwipeInProgress(boolean inProgress) {
+        mSwipeInProgress = inProgress;
+        updateQsState();
+    }
+
     void setBarState(int barState) {
         mBarState = barState;
+        updateQsSplitShadeState();
     }
 
     /** */
@@ -1058,6 +1120,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         mPanelViewControllerLazy.get().cancelHeightAnimator();
         // end
         DejankUtils.notifyRendererOfExpensiveFrame(mPanelView, "onExpansionStarted");
+        boostInteraction(320, "onExpansionStarted");
 
         // Reset scroll position and apply that position to the expanded height.
         float height = mExpansionHeight;
@@ -1073,6 +1136,54 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         }
     }
 
+    private boolean hasVisibleQsContent() {
+        return mActiveNotificationsInteractor.getAreAnyNotificationsPresentValue()
+                || mMediaDataManager.hasActiveMedia();
+    }
+
+    private boolean isHeavyQsContent() {
+        return mMediaDataManager.hasActiveMedia()
+                || mActiveNotificationsInteractor.getAllNotificationsCountValue()
+                >= QS_HEAVY_NOTIFICATION_COUNT;
+    }
+
+    private long getInteractionBoostMinIntervalMs(boolean hasVisibleContent) {
+        if (!hasVisibleContent) {
+            return QS_INTERACTION_BOOST_MIN_INTERVAL_NO_CONTENT_MS;
+        }
+        return isHeavyQsContent()
+                ? QS_INTERACTION_BOOST_MIN_INTERVAL_HEAVY_MS
+                : QS_INTERACTION_BOOST_MIN_INTERVAL_LIGHT_MS;
+    }
+
+    private void boostInteraction(int durationMs, String reason) {
+        if (mDozing || !mPanelView.isAttachedToWindow()) {
+            return;
+        }
+        if (!isTracking() && !mAnimating && !isExpansionAnimating()) {
+            return;
+        }
+        boolean hasVisibleContent = hasVisibleQsContent();
+        long now = SystemClock.uptimeMillis();
+        if (now - mLastInteractionBoostUptime < getInteractionBoostMinIntervalMs(hasVisibleContent)) {
+            return;
+        }
+        PowerManagerInternal pmi = LocalServices.getService(PowerManagerInternal.class);
+        if (pmi == null) {
+            return;
+        }
+        int boundedDuration = MathUtils.constrain(durationMs,
+                QS_INTERACTION_BOOST_MIN_DURATION_MS,
+                !hasVisibleContent
+                        ? QS_INTERACTION_BOOST_MAX_DURATION_NO_CONTENT_MS
+                        : (isHeavyQsContent()
+                                ? QS_INTERACTION_BOOST_MAX_DURATION_MS
+                                : QS_INTERACTION_BOOST_MAX_DURATION_LIGHT_MS));
+        pmi.setPowerBoost(Boost.INTERACTION, boundedDuration);
+        mLastInteractionBoostUptime = now;
+        mShadeLog.d("QS boostInteraction reason=" + reason + " durationMs=" + boundedDuration);
+    }
+
     private void setQsFullScreen(boolean qsFullScreen) {
         mShadeRepository.setLegacyQsFullscreen(qsFullScreen);
         mNotificationStackScrollLayoutController.setQsFullScreen(qsFullScreen);
@@ -1085,6 +1196,34 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
     void updateQsState() {
         if (mQs == null) return;
         mQs.setExpanded(getExpanded());
+
+        if (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE) {
+            boolean isQsVisible = isExpandImmediate();
+            int qsVisibility = (isQsVisible || mSwipeInProgress) ? View.VISIBLE : View.INVISIBLE;
+            int nsslVisibility = (!isQsVisible || mSwipeInProgress) ? View.VISIBLE : View.INVISIBLE;
+
+            if (mQsFrame != null && mQsFrame.getVisibility() != qsVisibility) {
+                mQsFrame.setVisibility(qsVisibility);
+            }
+            if (mQs.getView() != null && mQs.getView().getVisibility() != qsVisibility) {
+                mQs.getView().setVisibility(qsVisibility);
+            }
+            if (mNotificationStackScrollLayoutController.getView() != null
+                    && mNotificationStackScrollLayoutController.getView().getVisibility() != nsslVisibility) {
+                mNotificationStackScrollLayoutController.getView().setVisibility(nsslVisibility);
+            }
+        } else {
+            if (mQsFrame != null && mQsFrame.getVisibility() != View.VISIBLE) {
+                mQsFrame.setVisibility(View.VISIBLE);
+            }
+            if (mQs.getView() != null && mQs.getView().getVisibility() != View.VISIBLE) {
+                mQs.getView().setVisibility(View.VISIBLE);
+            }
+            if (mNotificationStackScrollLayoutController.getView() != null
+                    && mNotificationStackScrollLayoutController.getView().getVisibility() != View.VISIBLE) {
+                mNotificationStackScrollLayoutController.getView().setVisibility(View.VISIBLE);
+            }
+        }
     }
 
     /** update expanded state of QS */
@@ -1102,7 +1241,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                     .getNotificationSquishinessFraction();
         }
         final float qsExpansionFraction = computeExpansionFraction();
-        final float adjustedExpansionFraction = mSplitShadeEnabled
+        final float adjustedExpansionFraction = (mSplitShadeEnabled || (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE))
                 ? 1f : computeExpansionFraction();
         mQs.setQsExpansion(
                 adjustedExpansionFraction,
@@ -1110,6 +1249,19 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                 getHeaderTranslation(),
                 squishiness
         );
+        if (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE) {
+            if (mQsFrame != null) {
+                float translationLimit = mNotificationStackScrollLayoutController.getView().getExpandTranslationStart();
+                float translationY = (1.0f - mShadeExpandedFraction) * translationLimit;
+                mQsFrame.setTranslationY(translationY);
+                mQsFrame.setAlpha(com.android.systemui.animation.ShadeInterpolation.getContentAlpha(mShadeExpandedFraction));
+            }
+        } else {
+            if (mQsFrame != null) {
+                mQsFrame.setTranslationY(0f);
+                mQsFrame.setAlpha(1.0f);
+            }
+        }
         if (QuickStepContract.ALLOW_BACK_GESTURE_IN_SHADE
                 && mPanelViewControllerLazy.get().mAnimateBack) {
             mPanelViewControllerLazy.get().adjustBackAnimationScale(adjustedExpansionFraction);
@@ -1146,6 +1298,10 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
 
         // Update the light bar
         mLightBarController.setQsExpanded(mFullyExpanded);
+
+        if (adjustedExpansionFraction == 1.0f || adjustedExpansionFraction == 0.0f) {
+            updateTransparencyIfNeeded();
+        }
 
         // Update full screen state
         setQsFullScreen(/* qsFullScreen = */ mFullyExpanded && !mSplitShadeEnabled);
@@ -1188,6 +1344,9 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
             // When hiding QS from collapsed state, the expansion can sometimes temporarily
             // be larger than 0 because of the timing, leading to flickers.
             return 0.0f;
+        }
+        if (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE) {
+            return (getExpanded() || isExpandImmediate()) ? mShadeExpandedFraction : 0.0f;
         }
         return Math.min(
                 1f, (mExpansionHeight - mMinExpansionHeight) / (mMaxExpansionHeight
@@ -1356,6 +1515,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
             int clipTop = (int) (top - currentTranslation - mQsFrame.getTop());
             int clipBottom = (int) (bottom - currentTranslation - mQsFrame.getTop());
             mVisible = qsVisible;
+            ScrimUtils.get().setQsVisible(mVisible);
             mQs.setQsVisible(qsVisible);
             if (mEnableClipping) {
                 mQs.setFancyClipping(
@@ -1364,7 +1524,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                         mDisplayRightInset,
                         clipBottom,
                         radius,
-                        qsVisible && !mSplitShadeEnabled,
+                        qsVisible && !mSplitShadeEnabled && !(isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE),
                         mIsFullWidth);
             }
 
@@ -1460,6 +1620,9 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         SceneContainerFlag.assertInLegacyMode();
         float topPadding;
         boolean keyguardShowing = mBarState == KEYGUARD;
+        if (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE) {
+            return mQuickQsHeaderHeight + (10 * mResources.getDisplayMetrics().density);
+        }
         if (mSplitShadeEnabled) {
             return keyguardShowing
                     ? keyguardNotificationStaticPadding : 0;
@@ -1541,7 +1704,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
 
     private int calculateTopClippingBound(int qsPanelBottomY) {
         int top;
-        if (mSplitShadeEnabled) {
+        if (mSplitShadeEnabled || (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE)) {
             top = Math.min(qsPanelBottomY, mLargeScreenShadeHeaderHeight);
         } else {
             if (mTransitioningToFullShadeProgress > 0.0f) {
@@ -1687,12 +1850,21 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         if (isTrackpadThreeFingerSwipe(event)) {
             return false;
         }
+        if (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE) {
+            if (!isFullyCollapsed) {
+                return false;
+            }
+        }
+        boolean isSwipeDisabled = NTForbiddenSwipeDownQSController.get(
+                mPanelView.getContext()).getForbiddenSwipeDownQS();
         if (isSplitShadeAndTouchXOutsideQs(event.getX())) {
             mShadeLog.logMotionEvent(event, "handleQsTouch: touch outside QS");
             return false;
         }
-        boolean isInStatusBar = event.getY(event.getActionIndex()) < mStatusBarMinHeight;
-        if (isInStatusBar) {
+        float statusBarThreshold = isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE
+                ? mStatusBarMinHeight * 2.0f : mStatusBarMinHeight;
+        boolean isInStatusBar = event.getY(event.getActionIndex()) < statusBarThreshold;
+        if (isInStatusBar && !isSwipeDisabled) {
             if (Flags.statusBarLongPressGestureDetectorPerDisplay()) {
                 int shadeDisplayId = mShadeDisplaysInteractorLazy.get().getDisplayId().getValue();
                 ReferenceSysUIDisplaySubcomponent displaySubcomponent =
@@ -1733,6 +1905,9 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                 && computeExpansionFraction() <= 0.01 && mShadeExpandedFraction < 1.0) {
             setTracking(false);
         }
+        if (isSwipeDisabled) {
+            setTracking(false);
+        }
         if (!isExpandImmediate() && isTracking()) {
             onTouch(event);
             if (!mConflictingExpansionGesture && !mSplitShadeEnabled) {
@@ -1745,8 +1920,14 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         }
         if (action == MotionEvent.ACTION_DOWN && isFullyCollapsed && isExpansionEnabled()) {
             mTwoFingerExpandPossible = true;
+            if (isQsSplitShadeEnabledLegacy()) {
+                boolean shouldOpenQs = isOpenQsEvent(event) && isInStatusBar;
+                setExpandImmediate(shouldOpenQs);
+                mNotificationStackScrollLayoutController.setShouldShowShelfOnly(shouldOpenQs);
+                updateQsState();
+            }
         }
-        if (mTwoFingerExpandPossible && isOpenQsEvent(event) && isInStatusBar) {
+        if (!isQsSplitShadeEnabledLegacy() && mTwoFingerExpandPossible && isOpenQsEvent(event) && isInStatusBar) {
             mMetricsLogger.count(COUNTER_PANEL_OPEN_QS, 1);
             setExpandImmediate(true);
             mNotificationStackScrollLayoutController.setShouldShowShelfOnly(!mSplitShadeEnabled);
@@ -1993,6 +2174,11 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
      */
     private void flingQs(float vel, int type, final Runnable onFinishRunnable,
             boolean isClick) {
+        if (type == 0 && NTForbiddenSwipeDownQSController.get(mPanelView.getContext()).getForbiddenSwipeDownQS()) {
+            Log.i(TAG, " can't expand qs since forbidden wipe down QS:" + isExpansionEnabled());
+            traceQsJank(false, false);
+            return;
+        }
         mShadeLog.flingQs(type, isClick);
         float target;
         switch (type) {
@@ -2267,8 +2453,10 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
     private int getDisplayId() {
         return mPanelView.getContext().getDisplayId();
     }
+
     /** */
-    public final class QsFragmentListener implements FragmentHostManager.FragmentListener {
+    public final class QsFragmentListener implements FragmentHostManager.FragmentListener,
+            TunerService.Tunable {
 
         private int mLastDisplayIdWithMediaVisibilityChange = Display.DEFAULT_DISPLAY;
 
@@ -2280,7 +2468,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
             mQs.setCollapseExpandAction(mQsCollapseExpandAction);
             mQs.setHeaderClickable(isExpansionEnabled());
             mQs.setOverscrolling(mStackScrollerOverscrolling);
-            mQs.setInSplitShade(mSplitShadeEnabled);
+            updateQsSplitShadeState();
             mQs.setIsNotificationPanelFullWidth(mIsFullWidth);
             mQs.setQqsHeightListener(mQqsHeightListener);
 
@@ -2327,22 +2515,17 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
 
             mNotificationStackScrollLayoutController.setQsHeaderBoundsProvider(provider);
             mQs.setScrollListener(mQsScrollListener);
-            mPanelView.getContext().getContentResolver().registerContentObserver(
-                    LineageSettings.System.getUriFor(
-                            LineageSettings.System.STATUS_BAR_QUICK_QS_PULLDOWN),
-                    false, mOneFingerQuickSettingsInterceptObserver,
-                    UserHandle.USER_ALL);
-            mOneFingerQuickSettingsInterceptObserver.onChange(true);
+            mTunerService.addTunable(this, STATUS_BAR_QUICK_QS_PULLDOWN);
+            mTunerService.addTunable(this, QS_SPLIT_SHADE_SETTING);
+            mTunerService.addTunable(this, NOTIFICATION_ROW_TRANSPARENCY);
+            mTunerService.addTunable(this, NOTIFICATION_ROW_TRANSPARENCY_LOCKSCREEN);
             updateExpansion();
         }
-
-
 
         /** */
         @Override
         public void onFragmentViewDestroyed(String tag, Fragment fragment) {
-            mPanelView.getContext().getContentResolver().unregisterContentObserver(
-                    mOneFingerQuickSettingsInterceptObserver);
+            mTunerService.removeTunable(this);
             // Manual handling of fragment lifecycle is only required because this bridges
             // non-fragment and fragment code. Once we are using a fragment for the notification
             // panel, mQs will not need to be null cause it will be tied to the same lifecycle.
@@ -2352,6 +2535,29 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                 mQs = null;
             }
         }
+
+        @Override
+        public void onTuningChanged(String key, String newValue) {
+            if (STATUS_BAR_QUICK_QS_PULLDOWN.equals(key)) {
+                mOneFingerQuickSettingsIntercept = TunerService.parseInteger(newValue, 0);
+            } else if (QS_SPLIT_SHADE_SETTING.equals(key)) {
+                mQsSplitShadeEnabledLegacy = TunerService.parseInteger(newValue, 0) != 0;
+                updateQsSplitShadeState();
+                updateQsState();
+            } else if (NOTIFICATION_ROW_TRANSPARENCY.equals(key) ||
+                    NOTIFICATION_ROW_TRANSPARENCY_LOCKSCREEN.equals(key)) {
+                updateTransparencyIfNeeded();
+            }
+        }
+    }
+
+    private void updateTransparencyIfNeeded() {
+        NotificationStackScrollLayoutController controller = mNotificationStackScrollLayoutController;
+        if (controller == null || controller.getView() == null) {
+            return;
+        }
+        NotificationStackScrollLayout view = controller.getView();
+        view.post(view::updateIfNeeded);
     }
 
     private final class LockscreenShadeTransitionCallback
@@ -2424,7 +2630,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         @Override
         public void onOverscrollTopChanged(float amount, boolean isRubberbanded) {
             // When in split shade, overscroll shouldn't carry through to QS
-            if (mSplitShadeEnabled) {
+            if (mSplitShadeEnabled || (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE)) {
                 return;
             }
             cancelExpansionAnimation();
@@ -2442,7 +2648,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         @Override
         public void flingTopOverscroll(float velocity, boolean open) {
             // in split shade mode we want to expand/collapse QS only when touch happens within QS
-            if (isSplitShadeAndTouchXOutsideQs(mInitialTouchX)) {
+            if (mSplitShadeEnabled || (isQsSplitShadeEnabledLegacy() && mBarState == StatusBarState.SHADE)) {
                 return;
             }
             mLastOverscroll = 0f;
@@ -2524,5 +2730,15 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
     interface FlingQsWithoutClickListener {
         void onFlingQsWithoutClick(ValueAnimator animator, float qsExpansionHeight,
                 float target, float vel);
+    }
+
+    public final void onAppLockerUpdated(String packageName) {
+        NotificationStackScrollLayoutController controller = mNotificationStackScrollLayoutController;
+        if (controller == null || controller.getView() == null) {
+            return;
+        }
+
+        NotificationStackScrollLayout view = controller.getView();
+        view.post(() -> view.onAppLockerUpdate(packageName));
     }
 }

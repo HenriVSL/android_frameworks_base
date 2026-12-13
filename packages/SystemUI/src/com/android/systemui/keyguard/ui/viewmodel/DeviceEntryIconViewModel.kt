@@ -33,6 +33,7 @@ import com.android.systemui.keyguard.shared.model.KeyguardState
 import com.android.systemui.keyguard.ui.transitions.DeviceEntryIconTransition
 import com.android.systemui.keyguard.ui.view.DeviceEntryIconView
 import com.android.systemui.scene.domain.interactor.SceneInteractor
+import com.android.systemui.axdynamicbar.domain.AxDynamicBarSettings
 import com.android.systemui.scene.shared.flag.SceneContainerFlag
 import com.android.systemui.scene.shared.model.Overlays
 import com.android.systemui.shade.domain.interactor.ShadeInteractor
@@ -73,7 +74,10 @@ constructor(
     accessibilityInteractor: AccessibilityInteractor,
     @Application private val scope: CoroutineScope,
     private val sceneInteractor: Lazy<SceneInteractor>,
+    private val axDynamicBarSettings: AxDynamicBarSettings,
 ) {
+    val areLyricsShowingOnLockscreen: StateFlow<Boolean> = axDynamicBarSettings.areLyricsShowingOnLockscreen
+
     val isUdfpsSupported: StateFlow<Boolean> = deviceEntryUdfpsInteractor.isUdfpsSupported
     val udfpsLocation: StateFlow<SensorLocation?> =
         deviceEntryUdfpsInteractor.udfpsLocation.stateIn(

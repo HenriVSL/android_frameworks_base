@@ -187,7 +187,7 @@ public class SystemUIToast implements ToastPlugin.Toast {
         }
 
         if (appInfo != null && appInfo.targetSdkVersion < Build.VERSION_CODES.S) {
-            // no two-line limit
+            // no five-line limit
             textView.setMaxLines(Integer.MAX_VALUE);
 
             // no app icon

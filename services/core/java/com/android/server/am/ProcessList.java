@@ -186,6 +186,7 @@ import com.android.server.pm.pkg.AndroidPackage;
 import com.android.server.pm.pkg.PackageStateInternal;
 import com.android.server.privatecompute.PccSandboxManagerInternal;
 import com.android.server.wm.ActivityServiceConnectionsHolder;
+import com.android.server.wm.AxSandboxService;
 import com.android.server.wm.WindowManagerService;
 import com.android.server.wm.WindowProcessController;
 
@@ -810,8 +811,8 @@ public final class ProcessList extends ProcessListInternal
                     break;
                 case LMKD_RECONNECT_MSG:
                     if (!sLmkdConnection.connect()) {
-                        Slog.i(TAG, "Failed to connect to lmkd, retry after " +
-                                LMKD_RECONNECT_DELAY_MS + " ms");
+                        //Slog.i(TAG, "Failed to connect to lmkd, retry after " +
+                                //LMKD_RECONNECT_DELAY_MS + " ms");
                         // retry after LMKD_RECONNECT_DELAY_MS
                         sendMessageDelayed(obtainMessage(
                                 LMKD_RECONNECT_MSG), LMKD_RECONNECT_DELAY_MS);
@@ -1903,6 +1904,29 @@ public final class ProcessList extends ProcessListInternal
 
                 gids = computeGidsForProcess(mountExternal, uid, permGids, externalStorageAccess);
             }
+            if (gids != null) {
+                try {
+                    int[] restrictedGids = AxSandboxService.get()
+                            .getRestrictedGids(app.info.packageName, UserHandle.getUserId(app.uid));
+                    if (restrictedGids != null && restrictedGids.length > 0) {
+                        java.util.ArrayList<Integer> filtered = new java.util.ArrayList<>();
+                        for (int gid : gids) {
+                            boolean restricted = false;
+                            for (int rg : restrictedGids) {
+                                if (gid == rg) { restricted = true; break; }
+                            }
+                            if (!restricted) filtered.add(gid);
+                        }
+                        if (filtered.size() != gids.length) {
+                            gids = new int[filtered.size()];
+                            for (int i = 0; i < filtered.size(); i++) gids[i] = filtered.get(i);
+                        }
+                    }
+                } catch (Exception e) {
+                    Slog.w(TAG_PROCESSES, "Failed to apply GID restrictions for "
+                            + app.info.packageName, e);
+                }
+            }
             app.setMountMode(mountExternal);
             checkSlow(startUptime, "startProcess: building args");
             if (app.getWindowProcessController().isFactoryTestProcess()) {
@@ -2409,8 +2433,13 @@ public final class ProcessList extends ProcessListInternal
                     getUidTransitionPolicy().disallowAllUidTransitionsFrom(uid);
                 } else {
                     final IsolatedUidRange uidRange =
-                        mAppIsolatedUidRangeAllocator.getIsolatedUidRangeLocked(
+                        mAppIsolatedUidRangeAllocator.getOrCreateIsolatedUidRangeLocked(
                                 app.info.processName, app.getHostingRecord().getDefiningUid());
+                    if (uidRange == null) {
+                        Slog.w(TAG_PROCESSES, "Unable to allocate isolated UID range for app "
+                                + "zygote: " + app.info.processName);
+                        return null;
+                    }
                     // Create the app-zygote and provide it with the UID-range it's allowed
                     // to setresuid/setresgid to.
                     firstUid = UserHandle.getUid(userId, uidRange.mFirstUid);
@@ -2491,8 +2520,15 @@ public final class ProcessList extends ProcessListInternal
 
     private boolean needsStorageDataIsolation(StorageManagerInternal storageManagerInternal,
             ProcessRecord app) {
+        boolean sandboxIsolation = false;
+        try {
+            sandboxIsolation = AxSandboxService.get()
+                    .isSandboxDataIsolationEnabled(app.info.packageName, UserHandle.getUserId(app.uid));
+        } catch (Exception e) {
+            // ignore
+        }
         final int mountMode = app.getMountMode();
-        return mVoldAppDataIsolationEnabled && UserHandle.isApp(app.uid)
+        return (mVoldAppDataIsolationEnabled || sandboxIsolation) && UserHandle.isApp(app.uid)
                 && !storageManagerInternal.isExternalStorageService(app.uid)
                 // Special mounting mode doesn't need to have data isolation as they won't
                 // access /mnt/user anyway.
@@ -2521,11 +2557,19 @@ public final class ProcessList extends ProcessListInternal
             Map<String, Pair<String, Long>> pkgDataInfoMap;
             Map<String, Pair<String, Long>> allowlistedAppDataInfoMap;
             boolean bindMountAppStorageDirs = false;
-            boolean bindMountAppsData = mAppDataIsolationEnabled
+            boolean sandboxDataIsolation = false;
+            try {
+                sandboxDataIsolation = AxSandboxService.get()
+                        .isSandboxDataIsolationEnabled(app.info.packageName, UserHandle.getUserId(app.uid));
+            } catch (Exception e) {
+                // ignore
+            }
+            boolean bindMountAppsData = (mAppDataIsolationEnabled || sandboxDataIsolation)
                     && (UserHandle.isApp(app.uid) || UserHandle.isIsolated(app.uid)
                         || app.isSdkSandbox
                         || (enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid)))
-                    && mPlatformCompat.isChangeEnabled(APP_DATA_DIRECTORY_ISOLATION, app.info);
+                    && (sandboxDataIsolation
+                        || mPlatformCompat.isChangeEnabled(APP_DATA_DIRECTORY_ISOLATION, app.info));
 
             // Get all packages belongs to the same shared uid. sharedPackages is empty array
             // if it doesn't have shared uid.
@@ -2642,6 +2686,10 @@ public final class ProcessList extends ProcessListInternal
                         new String[]{PROC_START_SEQ_IDENT + app.getStartSeq()});
             } else if (hostingRecord.usesAppZygote()) {
                 final AppZygote appZygote = createAppZygoteForProcessIfNeeded(app);
+                if (appZygote == null) {
+                    throw new RuntimeException("Unable to create app zygote for "
+                            + app.processName);
+                }
 
                 if (Flags.useSafesetidUidPolicy2()
                         && UidTransitionPolicy.isEnabled()
@@ -3456,7 +3504,9 @@ public final class ProcessList extends ProcessListInternal
         if (hostingRecord == null || !hostingRecord.usesAppZygote()) {
             // Allocate an isolated UID from the global range
             return mGlobalIsolatedUids;
-        } else if (Flags.useSafesetidUidPolicy2() && UidTransitionPolicy.isEnabled()) {
+        } else if (Flags.useSafesetidUidPolicy2()
+                && UidTransitionPolicy.isEnabled()
+                && getUidTransitionPolicy() != null) {
             return mGlobalAppIsolatedUids;
         } else {
             return mAppIsolatedUidRangeAllocator.getOrCreateIsolatedUidRangeLocked(
@@ -5398,6 +5448,24 @@ public final class ProcessList extends ProcessListInternal
                     try {
                         final ApplicationInfo ai = applicationInfoByPackage.get(packageName);
                         if (ai != null) {
+                            final HostingRecord hostingRecord = app.getHostingRecord();
+                            final String definingPackageName = hostingRecord != null
+                                    ? hostingRecord.getDefiningPackageName() : null;
+                            if (app.isolated && definingPackageName != null
+                                    && packageName.equals(app.info.packageName)
+                                    && !packageName.equals(definingPackageName)) {
+                                // External services (android:externalService) run the defining
+                                // package's code (for a WebView renderer, the WebView provider)
+                                // under the binding app's package name and uid, so matching that
+                                // package name does not mean this process runs its code. Applying
+                                // the binding app's ApplicationInfo would load its APK into the
+                                // service's class loader and resources. Keep the current
+                                // ApplicationInfo here and in the service records below; overlay
+                                // changes apply after a restart. Still send the asset sequence
+                                // update that other processes of this package receive.
+                                targetProcesses.add(app.getWindowProcessController());
+                                return;
+                            }
                             if (ai.packageName.equals(app.info.packageName)) {
                                 app.info = ai;
                                 app.getWindowProcessController().updateApplicationInfo(ai);

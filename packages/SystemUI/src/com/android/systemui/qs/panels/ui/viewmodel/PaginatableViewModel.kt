@@ -17,6 +17,7 @@
 package com.android.systemui.qs.panels.ui.viewmodel
 
 import com.android.systemui.qs.panels.shared.model.SizedTile
+import com.android.systemui.qs.panels.shared.model.SizedTileImpl
 import com.android.systemui.qs.panels.shared.model.TileRow
 
 /** The viewmodel for a paginated grid layout. */
@@ -37,17 +38,22 @@ interface PaginatableViewModel {
             tiles: List<SizedTile<TileViewModel>>,
             columns: Int,
         ): List<List<SizedTile<TileViewModel>>> {
-            val row = TileRow<TileViewModel>(columns)
+            val safeColumns = maxOf(1, columns)
+            val row = TileRow<TileViewModel>(safeColumns)
 
             return buildList {
                 for (tile in tiles) {
-                    check(tile.width <= columns)
-                    if (!row.maybeAddTile(tile)) {
+                    val clampedTile = if (tile.width > safeColumns) {
+                        SizedTileImpl(tile.tile, safeColumns)
+                    } else {
+                        tile
+                    }
+                    if (!row.maybeAddTile(clampedTile)) {
                         // Couldn't add tile to previous row, create a row with the current tiles
                         // and start a new one
                         add(row.tiles)
                         row.clear()
-                        row.maybeAddTile(tile)
+                        row.maybeAddTile(clampedTile)
                     }
                 }
                 if (row.tiles.isNotEmpty()) {

@@ -51,6 +51,14 @@ import com.google.android.material.slider.Slider
 class MediaOutputAdapter(controller: MediaSwitchingController) :
     MediaOutputAdapterBase(controller) {
 
+    private var mIsBlurSupported = false
+
+    fun setBlurSupported(isBlurSupported: Boolean) {
+        if (mIsBlurSupported == isBlurSupported) return
+        mIsBlurSupported = isBlurSupported
+        notifyDataSetChanged()
+    }
+
     /** Refreshes the RecyclerView dataset and forces re-render. */
     fun updateItems() {
         mMediaItemList.clear()
@@ -272,7 +280,10 @@ class MediaOutputAdapter(controller: MediaSwitchingController) :
         }
 
         private fun updateItemBackground() {
-            mItemLayout.setBackgroundColor(mController.getColorScheme().getSurfaceContainer())
+            mItemLayout.setBackgroundColor(
+                if (mIsBlurSupported) android.graphics.Color.TRANSPARENT
+                else mController.getColorScheme().getSurfaceContainer()
+            )
         }
 
         private fun updateContentPadding(verticalPadding: Float) {
@@ -633,7 +644,10 @@ class MediaOutputAdapter(controller: MediaSwitchingController) :
             } else {
                 mTopSeparator.visibility = GONE
             }
-            mItemLayout.setBackgroundColor(mController.getColorScheme().getSurfaceContainer())
+            mItemLayout.setBackgroundColor(
+                if (mIsBlurSupported) android.graphics.Color.TRANSPARENT
+                else mController.getColorScheme().getSurfaceContainer()
+            )
             updateExpandButton(isExpandableDivider)
         }
 

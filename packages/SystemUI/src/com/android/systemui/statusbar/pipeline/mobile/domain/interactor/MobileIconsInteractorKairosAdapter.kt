@@ -65,7 +65,7 @@ constructor(
     private val repo: MobileConnectionsRepository,
     repoK: MobileConnectionsRepositoryKairos,
     kairosNetwork: KairosNetwork,
-    @Application scope: CoroutineScope,
+    @Application private val scope: CoroutineScope,
     context: Context,
     mobileMappingsProxy: MobileMappingsProxy,
     private val userSetupRepo: UserSetupRepository,
@@ -119,6 +119,11 @@ constructor(
                 kairosNetwork,
                 nameTag("MobileIconsInteractorKairosAdapter.isStackable"),
             )
+            .stateIn(scope, SharingStarted.WhileSubscribed(), false)
+
+    override val isRoamingForceHidden: Flow<Boolean> =
+        kairosInteractor.isRoamingForceHidden
+            .toColdConflatedFlow(kairosNetwork)
             .stateIn(scope, SharingStarted.WhileSubscribed(), false)
 
     override val activeMobileDataSubscriptionId: StateFlow<Int?>
@@ -248,12 +253,22 @@ constructor(
             override val isSingleCarrier: Flow<Boolean> = latest { isSingleCarrier }
             override val isRoaming: Flow<Boolean> = latest { isRoaming }
             override val isForceHidden: Flow<Boolean> = latest { isForceHidden }
+            override val isRoamingForceHidden: Flow<Boolean> = latest { isRoamingForceHidden }
             override val isAllowedDuringAirplaneMode: Flow<Boolean> = latest {
                 isAllowedDuringAirplaneMode
             }
             override val carrierNetworkChangeActive: Flow<Boolean> = latest {
                 carrierNetworkChangeActive
             }
+
+            override val shouldShowFourgIcon: StateFlow<Boolean> = latest { shouldShowFourgIcon }
+                .stateIn(scope, SharingStarted.WhileSubscribed(), false)
+
+            override val disableStackedMobileIcons: StateFlow<Boolean> = latest { disableStackedMobileIcons }
+                .stateIn(scope, SharingStarted.WhileSubscribed(), false)
+
+            override val smallMobileData: StateFlow<Boolean> = latest { smallMobileData }
+                .stateIn(scope, SharingStarted.WhileSubscribed(), false)
 
             private fun <T> latest(block: MobileIconInteractor.() -> Flow<T>): Flow<T> =
                 interactorsBySubId.flatMapLatestConflated { it[subId]?.block() ?: emptyFlow() }

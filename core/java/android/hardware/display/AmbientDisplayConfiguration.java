@@ -20,7 +20,10 @@ import static android.provider.Settings.Secure.SCREEN_OFF_UNLOCK_UDFPS_ENABLED;
 
 import android.annotation.TestApi;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.hardware.biometrics.Flags;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.SystemProperties;
 import android.provider.Settings;
@@ -40,7 +43,9 @@ import java.util.Map;
  */
 @TestApi
 public class AmbientDisplayConfiguration {
-    private static final String TAG = "AmbientDisplayConfig";
+    private static final int DEFAULT_DOZE_PEEK_DURATION_SECONDS = 5;
+    private static final IntentFilter sIntentFilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+
     private final Context mContext;
     private final boolean mAlwaysOnByDefault;
     private final boolean mPickupGestureEnabledByDefault;
@@ -53,12 +58,15 @@ public class AmbientDisplayConfiguration {
     private static final String[] DOZE_SETTINGS = {
             Settings.Secure.DOZE_ENABLED,
             Settings.Secure.DOZE_ALWAYS_ON,
+            Settings.Secure.DOZE_PEEK,
+            Settings.Secure.DOZE_PEEK_DURATION,
             Settings.Secure.DOZE_PICK_UP_GESTURE,
             Settings.Secure.DOZE_PULSE_ON_LONG_PRESS,
             Settings.Secure.DOZE_DOUBLE_TAP_GESTURE,
             Settings.Secure.DOZE_WAKE_LOCK_SCREEN_GESTURE,
             Settings.Secure.DOZE_WAKE_DISPLAY_GESTURE,
-            Settings.Secure.DOZE_TAP_SCREEN_GESTURE
+            Settings.Secure.DOZE_TAP_SCREEN_GESTURE,
+            Settings.Secure.DOZE_ON_CHARGE
     };
 
     /** Non-user configurable doze settings */
@@ -93,14 +101,35 @@ public class AmbientDisplayConfiguration {
     public boolean enabled(int user) {
         return pulseOnNotificationEnabled(user)
                 || pulseOnLongPressEnabled(user)
-                || alwaysOnEnabled(user)
+                || pulseOnCustomDozeEventEnabled(user)
+                || screenOffAodEnabled(user)
+                || edgeLightEnabled(user)
+                || isAmbientTickerEnabled(user)
                 || wakeLockScreenGestureEnabled(user)
                 || wakeDisplayGestureEnabled(user)
                 || pickupGestureEnabled(user)
                 || tapGestureEnabled(user)
                 || doubleTapGestureEnabled(user)
                 || quickPickupSensorEnabled(user)
-                || screenOffUdfpsEnabled(user);
+                || screenOffUdfpsEnabled(user)
+                || shouldPulsePickSensorEvent(user)
+                || shouldPulseOnTap(user)
+                || shouldPulseOnDoubleTap(user);
+    }
+
+    /** @hide */
+    public boolean shouldPulsePickSensorEvent(int user) {
+        return boolSettingDefaultOff("doze_pulse_on_pickup", user);
+    }
+    
+    /** @hide */
+    public boolean shouldPulseOnTap(int user) {
+        return boolSettingDefaultOff("doze_pulse_on_single_tap", user);
+    }
+
+    /** @hide */
+    public boolean shouldPulseOnDoubleTap(int user) {
+        return boolSettingDefaultOff("doze_pulse_on_double_tap_ext", user);
     }
 
     /** @hide */
@@ -116,6 +145,17 @@ public class AmbientDisplayConfiguration {
                 && ambientDisplayAvailable();
     }
 
+    /** {@hide} */
+    private boolean pulseOnCustomDozeEventEnabled(int user) {
+        return (Settings.System.getInt(mContext.getContentResolver(), Settings.System.DOZE_TRIGGER_DOUBLETAP, 0) != 0)
+                && pulseOnNotificationAvailable();
+    }
+
+    /** @hide */
+    public boolean isAmbientTickerEnabled(int user) {
+        return boolSettingDefaultOff(Settings.Secure.PULSE_ON_NEW_TRACKS, user);
+    }
+
     /** @hide */
     public boolean pickupGestureEnabled(int user) {
         return boolSetting(Settings.Secure.DOZE_PICK_UP_GESTURE, user,
@@ -126,6 +166,12 @@ public class AmbientDisplayConfiguration {
     /** @hide */
     public boolean dozePickupSensorAvailable() {
         return mContext.getResources().getBoolean(R.bool.config_dozePulsePickup);
+    }
+
+    /** @hide */
+    public boolean edgeLightEnabled(int user) {
+        return Settings.System.getIntForUser(mContext.getContentResolver(),
+            Settings.System.EDGE_LIGHT_ENABLED, 0, user) != 0;
     }
 
     /** @hide */
@@ -147,9 +193,13 @@ public class AmbientDisplayConfiguration {
 
     /** @hide */
     public boolean doubleTapGestureEnabled(int user) {
+    // If native double tap sensor is available, use the AOSP setting
+    if (doubleTapSensorAvailable()) {
         return boolSetting(Settings.Secure.DOZE_DOUBLE_TAP_GESTURE, user,
-                mDoubleTapGestureEnabledByDefault ? 1 : 0)
-                && doubleTapSensorAvailable();
+                mDoubleTapGestureEnabledByDefault ? 1 : 0);
+    }
+    // If no native sensor, use custom system setting for fallback double tap
+    return pulseOnCustomDozeEventEnabled(user); 
     }
 
     /** @hide */
@@ -167,12 +217,7 @@ public class AmbientDisplayConfiguration {
 
     /** @hide */
     public boolean screenOffUdfpsEnabled(int user) {
-        if (TextUtils.isEmpty(udfpsLongPressSensorType())) {
-            return false;
-        }
-
-        boolean isScreenOffUnlockEnabled = mScreenOffUdfpsAvailable && Flags.screenOffUnlockUdfps();
-        if (!isScreenOffUnlockEnabled) {
+        if (!mScreenOffUdfpsAvailable) {
             return false;
         } else {
             return boolSetting(SCREEN_OFF_UNLOCK_UDFPS_ENABLED, user,
@@ -255,8 +300,86 @@ public class AmbientDisplayConfiguration {
      */
     @TestApi
     public boolean alwaysOnEnabled(int user) {
-        return boolSetting(Settings.Secure.DOZE_ALWAYS_ON, user, mAlwaysOnByDefault ? 1 : 0)
-                && alwaysOnAvailable() && !accessibilityInversionEnabled(user);
+        return alwaysOnEnabledSetting(user) || alwaysOnChargingEnabled(user);
+    }
+
+    /**
+     * Returns if any screen-off AOD experience should start for the current screen-off session.
+     *
+     * <p>This includes full AOD as well as a short-lived AOD peek.
+     *
+     * @hide
+     */
+    public boolean screenOffAodEnabled(int user) {
+        return alwaysOnEnabled(user) || screenOffPeekEnabled(user);
+    }
+
+    /**
+     * Returns if a short-lived screen-off AOD peek should be shown for the current user.
+     *
+     * @hide
+     */
+    public boolean screenOffPeekEnabled(int user) {
+        return boolSettingDefaultOff(Settings.Secure.DOZE_PEEK, user)
+                && ambientDisplayAvailable()
+                && !alwaysOnEnabled(user)
+                && !accessibilityInversionEnabled(user);
+    }
+
+    /**
+     * Returns the configured screen-off AOD peek duration in milliseconds.
+     *
+     * @hide
+     */
+    public long getScreenOffPeekDurationMillis(int user) {
+        return getScreenOffPeekDurationSeconds(user) * 1000L;
+    }
+
+    private int getScreenOffPeekDurationSeconds(int user) {
+        final int configuredDuration = Settings.Secure.getIntForUser(
+                mContext.getContentResolver(),
+                Settings.Secure.DOZE_PEEK_DURATION,
+                DEFAULT_DOZE_PEEK_DURATION_SECONDS,
+                user);
+        switch (configuredDuration) {
+            case 7:
+            case 10:
+                return configuredDuration;
+            case DEFAULT_DOZE_PEEK_DURATION_SECONDS:
+            default:
+                return DEFAULT_DOZE_PEEK_DURATION_SECONDS;
+        }
+    }
+
+    /** @hide */
+    public boolean alwaysOnEnabledSetting(int user) {
+        final boolean alwaysOnEnabled = Settings.Secure.getIntForUser(
+                mContext.getContentResolver(), Settings.Secure.DOZE_ALWAYS_ON,
+                mAlwaysOnByDefault ? 1 : 0, user) == 1;
+        return alwaysOnEnabled && alwaysOnAvailable() && !accessibilityInversionEnabled(user);
+    }
+
+    /** @hide */
+    public boolean alwaysOnChargingEnabledSetting(int user) {
+        return Settings.Secure.getIntForUser(mContext.getContentResolver(),
+            Settings.Secure.DOZE_ON_CHARGE, 0, user) == 1;
+    }
+
+    private boolean alwaysOnChargingEnabled(int user) {
+        if (alwaysOnChargingEnabledSetting(user)) {
+            try {
+                final Intent intent = mContext.registerReceiver(null, sIntentFilter, Context.RECEIVER_NOT_EXPORTED);
+                if (intent != null) {
+                    int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
+                    int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                    return plugged > 0
+                            || status == BatteryManager.BATTERY_STATUS_CHARGING
+                            || status == BatteryManager.BATTERY_STATUS_FULL;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
     }
 
     /**

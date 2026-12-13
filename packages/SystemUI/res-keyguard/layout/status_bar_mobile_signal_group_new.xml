@@ -21,7 +21,9 @@
     android:id="@+id/mobile_combo"
     android:layout_width="wrap_content"
     android:layout_height="match_parent"
-    android:gravity="center_vertical" >
+    android:gravity="center_vertical"
+    android:clipChildren="false"
+    android:clipToPadding="false" >
 
     <include layout="@layout/status_bar_mobile_signal_group_inner" />
 

@@ -24,6 +24,8 @@ import android.content.res.Configuration
 import android.graphics.Typeface
 import android.view.View
 import android.view.animation.Interpolator
+import android.provider.Settings
+import android.os.UserHandle
 import androidx.annotation.VisibleForTesting
 import androidx.constraintlayout.widget.ConstraintSet
 import androidx.constraintlayout.widget.ConstraintSet.MATCH_CONSTRAINT
@@ -136,6 +138,11 @@ constructor(
         get() {
             return transitionLayout?.translationY ?: 0.0f
         }
+
+    private val isCompactMode: Boolean = Settings.System.getIntForUser(
+            context.contentResolver,
+            "qs_compact_media_player_mode", 0, UserHandle.USER_CURRENT
+        ) != 0
 
     /** Whether font family should be updated. */
     private var isFontUpdateAllowed: Boolean = true
@@ -290,8 +297,8 @@ constructor(
     }
 
     /** Get the constraintSet for a given expansion */
-    private fun constraintSetForExpansion(expansion: Float): ConstraintSet =
-        if (expansion > 0) expandedLayout else collapsedLayout
+    private fun constraintSetForExpansion(expansion: Float): ConstraintSet = 
+        if (isCompactMode) collapsedLayout else expandedLayout
 
     /** Set the height of UMO background constraints. */
     private fun setBackgroundHeights(height: Int) {

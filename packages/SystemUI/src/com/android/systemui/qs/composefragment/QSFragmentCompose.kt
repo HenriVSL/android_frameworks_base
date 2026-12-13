@@ -27,6 +27,7 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.os.Trace
 import android.os.UserHandle
+import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -53,6 +54,7 @@ import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -96,6 +98,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.android.app.tracing.coroutines.launchTraced
+import androidx.compose.runtime.staticCompositionLocalOf
 import com.android.compose.animation.scene.ContentKey
 import com.android.compose.animation.scene.ContentScope
 import com.android.compose.animation.scene.ElementKey
@@ -147,8 +150,13 @@ import com.android.systemui.qs.composefragment.viewmodel.QSFragmentComposeViewMo
 import com.android.systemui.qs.footer.ui.compose.FooterActions
 import com.android.systemui.qs.panels.shared.model.QSFragmentComposeClippingTableLog
 import com.android.systemui.qs.panels.ui.compose.EditMode
+import com.android.systemui.qs.panels.ui.compose.INFINITY_QS_STYLE_INFINITY_X
+import com.android.systemui.qs.panels.ui.compose.INFINITY_QS_STYLE_OXYGENOS
+import com.android.systemui.qs.panels.ui.compose.INFINITY_QS_STYLE_STOCK
+import com.android.systemui.qs.panels.ui.compose.InfinityQSModule
 import com.android.systemui.qs.panels.ui.compose.QuickQuickSettings
 import com.android.systemui.qs.panels.ui.compose.TileGrid
+import com.android.systemui.qs.panels.ui.compose.rememberInfinityQsStyle
 import com.android.systemui.qs.shared.ui.QuickSettings.Elements
 import com.android.systemui.qs.ui.composable.QuickSettingsShade
 import com.android.systemui.qs.ui.composable.QuickSettingsShade.systemGestureExclusionInShade
@@ -157,7 +165,9 @@ import com.android.systemui.res.R
 import com.android.systemui.shade.ShadeDisplayAware
 import com.android.systemui.statusbar.policy.ConfigurationController
 import com.android.systemui.statusbar.policy.ConfigurationController.ConfigurationListener
+import com.android.systemui.window.domain.interactor.WindowRootViewBlurInteractor
 import com.android.systemui.util.LifecycleFragment
+import com.android.systemui.util.ScrimUtils
 import com.android.systemui.util.asIndenting
 import com.android.systemui.util.kotlin.pairwise
 import com.android.systemui.util.printSection
@@ -173,9 +183,15 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import lineageos.providers.LineageSettings
+
+val LocalBlurEnabled = staticCompositionLocalOf { false }
+val LocalQsScrolling = compositionLocalOf { false }
 
 @SuppressLint("ValidFragment")
 class QSFragmentCompose
@@ -186,6 +202,7 @@ constructor(
     private val dumpManager: DumpManager,
     @Background private val backgroundDispatcher: CoroutineDispatcher,
     @ShadeDisplayAware private val configurationController: ConfigurationController,
+    private val windowRootViewBlurInteractor: WindowRootViewBlurInteractor,
 ) : LifecycleFragment(), QS, Dumpable {
 
     private val scrollListener = MutableStateFlow<QS.ScrollListener?>(null)
@@ -277,6 +294,9 @@ constructor(
 
     @Composable
     private fun Content(modifier: Modifier = Modifier) {
+        val isBlurCurrentlySupported by
+            windowRootViewBlurInteractor.isBlurCurrentlySupported.collectAsStateWithLifecycle()
+        val blurEnabled = notificationShadeBlur() && isBlurCurrentlySupported
         PlatformTheme(isDarkTheme = if (notificationShadeBlur()) isSystemInDarkTheme() else true) {
             ProvideShortcutHelperIndication(interactionsConfig = interactionsConfig()) {
                 Box(
@@ -292,21 +312,18 @@ constructor(
                                 }
                             }
                             .graphicsLayer { alpha = viewModel.viewAlpha }
-                            .thenIf(!Flags.notificationShadeBlur()) {
-                                Modifier.offset {
-                                    IntOffset(
-                                        x = 0,
-                                        y = viewModel.viewTranslationY.fastRoundToInt(),
-                                    )
-                                }
-                            }
                             // Disable touches in the whole composable while the mirror is
                             // showing. While the mirror is showing, an ancestor of the
                             // ComposeView is made alpha 0, but touches are still being captured
                             // by the composables.
                             .thenIf(viewModel.showingMirror) { Modifier.gesturesDisabled() }
                 ) {
-                    CollapsableQuickSettingsSTL()
+                    CompositionLocalProvider(
+                        LocalBlurEnabled provides blurEnabled,
+                        LocalQsScrolling provides scrollState.isScrollInProgress,
+                    ) {
+                        CollapsableQuickSettingsSTL()
+                    }
                 }
             }
         }
@@ -527,6 +544,12 @@ constructor(
         viewModel.panelExpansionFraction = panelExpansionFraction
         viewModel.squishinessFraction = squishinessFraction
         viewModel.proposedTranslation = headerTranslation
+        val currentContext = context ?: view?.context
+        if (currentContext != null) {
+            ScrimUtils.get(currentContext).setQsExpansion(qsExpansionFraction)
+        } else {
+            ScrimUtils.get().setQsExpansion(qsExpansionFraction)
+        }
     }
 
     override fun setContainerController(controller: QSContainerController?) {
@@ -718,6 +741,7 @@ constructor(
                         }
                         .padding(top = { qqsPadding }, bottom = { bottomPadding })
             ) {
+                val qsStyle = rememberInfinityQsStyle()
                 // When always compose is false, this will always be true, and we'll be
                 // listening whenever this is composed. When always compose is true, we
                 // listen if we are visible and not fully expanded
@@ -737,9 +761,15 @@ constructor(
                             listening = isListening,
                         )
                     }
+                val showMediaPlayer = qsStyle == INFINITY_QS_STYLE_STOCK
+                val isQsSplitShadeEnabled = rememberQsSplitShadeEnabled()
+                val showInfinityQqsModule =
+                    !isQsSplitShadeEnabled &&
+                        (qsStyle == INFINITY_QS_STYLE_INFINITY_X ||
+                            qsStyle == INFINITY_QS_STYLE_OXYGENOS)
                 val Media =
                     @Composable {
-                        if (viewModel.qqsMediaVisible) {
+                        if (viewModel.qqsMediaVisible && showMediaPlayer) {
                             MediaObject(
                                 // In order to have stable constraints passed to the AndroidView
                                 // during expansion (available height changing due to squishiness),
@@ -779,6 +809,20 @@ constructor(
                                 .padding(horizontal = qsHorizontalMargin())
                     ) {
                         QuickQuickSettingsLayout(
+                            infinityModule = {
+                                if (showInfinityQqsModule) {
+                                    Element(
+                                        Elements.InfinityModule,
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    ) {
+                                        InfinityQSModule(
+                                            style = qsStyle,
+                                            animatedVisibility = false,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            },
                             brightness = BrightnessSlider,
                             tiles = Tiles,
                             media = Media,
@@ -841,9 +885,27 @@ constructor(
                                 .sysuiResTag(ResIdTags.qsScroll)
                     ) {
                         val containerViewModel = viewModel.containerViewModel
+                        val qsStyle = rememberInfinityQsStyle()
                         Spacer(
                             modifier = Modifier.height { qqsPadding + qsExtraPadding.roundToPx() }
                         )
+                        if (qsStyle != INFINITY_QS_STYLE_STOCK) {
+                            Element(
+                                Elements.InfinityModule,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = qsHorizontalMargin(),
+                                        vertical = 4.dp,
+                                    ),
+                            ) {
+                                InfinityQSModule(
+                                    style = qsStyle,
+                                    animatedVisibility = false,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
                         val BrightnessSlider: @Composable () -> Unit = {
                             Element(Elements.BrightnessSlider, modifier = modifier) {
                                 BrightnessSlider(viewModel, layoutState)
@@ -876,9 +938,10 @@ constructor(
                                     )
                                 }
                             }
+                        val showMediaPlayer = qsStyle == INFINITY_QS_STYLE_STOCK
                         val Media =
                             @Composable {
-                                if (viewModel.qsMediaVisible) {
+                                if (viewModel.qsMediaVisible && showMediaPlayer) {
                                     MediaObject(
                                         mediaHost = viewModel.qsMediaHost,
                                         mediaViewModelFactory = viewModel.mediaViewModelFactory,
@@ -895,6 +958,7 @@ constructor(
                             modifier =
                                 Modifier.fillMaxWidth()
                                     .sysuiResTag(ResIdTags.quickSettingsPanel)
+                                    .graphicsLayer { }
                                     .padding(
                                         top = QuickSettingsShade.Dimensions.VerticalPadding,
                                         start = qsHorizontalMargin(),
@@ -1444,17 +1508,26 @@ fun QuickQuickSettingsLayout(
     tiles: @Composable () -> Unit,
     media: @Composable () -> Unit,
     mediaInRow: Boolean,
+    infinityModule: @Composable (() -> Unit)? = null,
 ) {
     val brightnessSettings = rememberQsBrightnessSettings()
     val sliderAtTop = brightnessSettings.sliderAtTop
     val showSlider = brightnessSettings.showSlider
 
     Column(verticalArrangement = spacedBy(dimensionResource(R.dimen.qs_tile_margin_vertical))) {
+        infinityModule?.invoke()
+
         if (showSlider == 2 && sliderAtTop) {
             brightness()
         }
 
         if (mediaInRow) {
+            // Ensure media is always below brightness in QQS.
+            // When the slider is configured to be at the bottom, place brightness above the row
+            // so that media remains below it.
+            if (showSlider == 2 && !sliderAtTop) {
+                brightness()
+            }
             Row(
                 horizontalArrangement = spacedBy(QuickSettingsShade.Dimensions.HorizontalPadding),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1464,11 +1537,12 @@ fun QuickQuickSettingsLayout(
             }
         } else {
             tiles()
+            // Ensure media is always below brightness in QQS when the slider is at the bottom
+            // by inserting brightness before media.
+            if (showSlider == 2 && !sliderAtTop) {
+                brightness()
+            }
             media()
-        }
-
-        if (showSlider == 2 && !sliderAtTop) {
-            brightness()
         }
     }
 }
@@ -1495,6 +1569,10 @@ fun QuickSettingsLayout(
         }
 
         if (mediaInRow) {
+            // Ensure media is always below brightness in expanded QS.
+            if (showSlider != 0 && !sliderAtTop) {
+                brightness()
+            }
             Row(
                 horizontalArrangement = spacedBy(QuickSettingsShade.Dimensions.HorizontalPadding),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1620,3 +1698,47 @@ private data class QsBrightnessSettings(
     val sliderAtTop: Boolean,
     val showSlider: Int,
 )
+
+@Composable
+private fun rememberQsSplitShadeEnabled(): Boolean {
+    val context = LocalContext.current
+    val cr = remember { context.contentResolver }
+
+    val isSplitShadeEnabled = produceState(
+        initialValue = false,
+        key1 = cr
+    ) {
+        val readSetting = suspend {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    Settings.System.getIntForUser(
+                        cr, Settings.System.QS_SPLIT_SHADE, 0, UserHandle.USER_CURRENT
+                    ) != 0
+                }.getOrElse { false }
+            }
+        }
+
+        value = readSetting()
+
+        val observer = object : ContentObserver(null) {
+            override fun onChange(selfChange: Boolean) {
+                launch {
+                    value = readSetting()
+                }
+            }
+        }
+
+        cr.registerContentObserver(
+            Settings.System.getUriFor(Settings.System.QS_SPLIT_SHADE),
+            false, observer, UserHandle.USER_ALL
+        )
+
+        awaitDispose {
+            cr.unregisterContentObserver(observer)
+        }
+    }.value
+
+    return isSplitShadeEnabled &&
+    context.resources.configuration.orientation !=
+        android.content.res.Configuration.ORIENTATION_LANDSCAPE
+}

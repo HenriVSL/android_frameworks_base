@@ -42,6 +42,8 @@ import com.android.server.om.OverlayReferenceMapper;
 import com.android.server.pm.pkg.AndroidPackage;
 import com.android.server.pm.pkg.PackageStateInternal;
 import com.android.server.pm.pkg.SharedUserApi;
+import com.android.internal.pm.pkg.component.ParsedActivity;
+import com.android.internal.pm.pkg.component.ParsedIntentInfo;
 import com.android.server.pm.snapshot.PackageDataSnapshot;
 import com.android.server.utils.SnapshotCache;
 import com.android.server.utils.Watched;
@@ -449,11 +451,13 @@ public abstract class AppsFilterBase implements AppsFilterSnapshot {
             if (callingSetting instanceof PackageStateInternal) {
                 final PackageStateInternal packageState = (PackageStateInternal) callingSetting;
                 if (packageState.hasSharedUser()) {
-                    callingPkgSetting = null;
                     final SharedUserApi sharedUserApi =
                             snapshot.getSharedUser(packageState.getSharedUserAppId());
                     if (sharedUserApi != null) {
                         callingSharedPkgSettings.addAll(sharedUserApi.getPackageStates());
+                        callingPkgSetting = null;
+                    } else {
+                        callingPkgSetting = packageState;
                     }
                 } else {
                     callingPkgSetting = packageState;

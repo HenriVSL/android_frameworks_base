@@ -64,16 +64,23 @@ constructor(
 
         val contentDescription = model.appName?.let { ContentDescription.Loaded(description = it) }
 
-        val waveformIcon =
-            Icon.Resource(
-                resId = R.drawable.ic_music_visualizer,
-                contentDescription = contentDescription,
-            )
+        val defaultIcon =
+            model.artworkIcon
+                ?: model.appIcon
+                ?: Icon.Resource(
+                    resId = com.android.internal.R.drawable.ic_audio_media,
+                    contentDescription = contentDescription,
+                )
+
+        val mainIcon = ChipIcon(icon = defaultIcon)
+        val playPauseIcon = model.createIcon()
+
+        val normalizedTitle = normalizeSongTitle(model.songName.toString(), model.artistName?.toString())
 
         return QuickActionChipModel.PopupChip(
             chipId = QuickActionChipId.MediaControl,
-            icons = listOf(model.createIcon()),
-            chipContent = ChipContent.IconOnly(waveformIcon),
+            icons = listOf(mainIcon, playPauseIcon),
+            chipContent = ChipContent.Text(normalizedTitle),
             popupViewModelFactory = popupViewModelFactory,
         )
     }
@@ -102,21 +109,39 @@ constructor(
         val contentDescription = appName?.let { ContentDescription.Loaded(description = it) }
 
         val defaultIcon =
-            when (this) {
-                is MediaControlChipModel.Legacy -> {
-                    appIcon?.loadDrawable(applicationContext)?.let {
-                        Icon.Loaded(drawable = it, contentDescription = contentDescription)
-                    }
-                        ?: Icon.Resource(
-                            resId = com.android.internal.R.drawable.ic_audio_media,
-                            contentDescription = contentDescription,
-                        )
-                }
-
-                is MediaControlChipModel.Compose -> appIcon
-            }
+            artworkIcon
+                ?: appIcon
+                ?: Icon.Resource(
+                    resId = com.android.internal.R.drawable.ic_audio_media,
+                    contentDescription = contentDescription,
+                )
 
         return ChipIcon(icon = defaultIcon)
+    }
+
+    private fun normalizeSongTitle(title: String, artist: String?): String {
+        if (title.isBlank()) return title
+        val separatorRegex = Regex("\\s*[-–—|•]\\s*")
+        val parts = title.split(separatorRegex, limit = 2)
+        if (parts.size != 2) return title
+
+        val left = parts[0].trim()
+        val right = parts[1].trim()
+        if (left.isBlank() || right.isBlank()) return title
+
+        val artistKey = artist?.toComparableKey() ?: return title
+        val leftKey = left.toComparableKey()
+        val rightKey = right.toComparableKey()
+
+        return when {
+            leftKey.contains(artistKey) -> right
+            rightKey.contains(artistKey) -> left
+            else -> title
+        }
+    }
+
+    private fun String.toComparableKey(): String {
+        return lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9]+"), " ").trim()
     }
 
     @AssistedFactory

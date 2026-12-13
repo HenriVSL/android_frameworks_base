@@ -53,7 +53,10 @@ constructor(
         }
     }
 
-    val isBlurSupported: Flow<Boolean> = windowRootViewBlurInteractor.isBlurCurrentlySupported
+    val isBlurSupported: Flow<Boolean> = windowRootViewBlurInteractor.isTranslucentSupported
+
+    val isLockscreenBlurSupported: Flow<Boolean> =
+        windowRootViewBlurInteractor.isLockscreenTranslucentSupported
 
     /** Notifies that the user has clicked the shelf. */
     fun onShelfClicked() {

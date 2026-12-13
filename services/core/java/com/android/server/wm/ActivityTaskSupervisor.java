@@ -820,6 +820,12 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         }
 
         final Task task = r.getTask();
+        if (task == null) {
+            // The record was detached from its task while the pause was in flight (e.g. the
+            // task was removed or the activity finished), so there is nothing left to start.
+            Slog.w(TAG, "realStartActivityLocked: " + r + " is no longer attached to a task");
+            return false;
+        }
         if (andResume) {
             // Try pausing the existing resumed activity in the Task if any.
             if (task.pauseActivityIfNeeded(r, "realStart")) {
@@ -1903,6 +1909,15 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
             }
             mBalController.checkActivityAllowedToClearTask(
                             task, callingUid, callingPid, callerActivityClassName);
+            final AxSandboxService sandboxService = AxSandboxService.get();
+            if (sandboxService != null) {
+                sandboxService.removeTask(task, reason);
+            }
+            final GameSpaceService gameSpaceService =
+                    LocalServices.getService(GameSpaceService.class);
+            if (gameSpaceService != null) {
+                gameSpaceService.removeTask(task);
+            }
         } finally {
             task.mInRemoveTask = false;
             mService.mChainTracker.endPartial();
@@ -3014,6 +3029,9 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
                     moveHomeTaskForward = false;
                 }
 
+                AxSandboxService.get().clearUnlockedApp();
+                AxSandboxService.get().lockTopApp(task, "startActivityFromRecents");
+
                 if (moveHomeTaskForward) {
                     // We always want to return to the home activity instead of the recents
                     // activity from whatever is started from the recents activity, so move
@@ -3084,6 +3102,12 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
             } finally {
                 if (!shouldStartActivity) {
                     mService.continueWindowLayout();
+                }
+            }
+            if (activityOptions != null) {
+                final int windowingMode = activityOptions.getLaunchWindowingMode();
+                if (windowingMode == WINDOWING_MODE_FREEFORM) {
+                    task.setBounds(activityOptions.getLaunchBounds());
                 }
             }
             taskCallingUid = task.mCallingUid;

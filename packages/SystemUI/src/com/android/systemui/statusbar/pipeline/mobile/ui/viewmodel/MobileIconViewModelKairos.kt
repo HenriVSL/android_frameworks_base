@@ -50,6 +50,7 @@ interface MobileIconViewModelKairosCommon {
     val icon: KairosState<SignalIconModel>
     val contentDescription: KairosState<MobileContentDescription?>
     val roaming: KairosState<Boolean>
+    val isRoamingVisible: KairosState<Boolean>
     /** The RAT icon (LTE, 3G, 5G, etc) to be displayed. Null if we shouldn't show anything */
     val networkTypeIcon: KairosState<Icon.Resource?>
     /** The slice attribution. Drawn as a background layer */
@@ -57,6 +58,7 @@ interface MobileIconViewModelKairosCommon {
     val activityInVisible: KairosState<Boolean>
     val activityOutVisible: KairosState<Boolean>
     val activityContainerVisible: KairosState<Boolean>
+    val smallMobileData: KairosState<Boolean>
 }
 
 /**
@@ -116,6 +118,8 @@ class MobileIconViewModelKairos(
 
     override val roaming: KairosState<Boolean> = vmProvider.flatMap { it.roaming }
 
+    override val isRoamingVisible: KairosState<Boolean> = vmProvider.flatMap { it.isRoamingVisible }
+
     override val networkTypeIcon: KairosState<Icon.Resource?> =
         vmProvider.flatMap { it.networkTypeIcon }
 
@@ -130,6 +134,9 @@ class MobileIconViewModelKairos(
 
     override val activityContainerVisible: KairosState<Boolean> =
         vmProvider.flatMap { it.activityContainerVisible }
+
+    override val smallMobileData: KairosState<Boolean> =
+        vmProvider.flatMap { it.smallMobileData }
 }
 
 /** Representation of this network when it is non-terrestrial (e.g., satellite) */
@@ -184,10 +191,12 @@ private class CarrierBasedSatelliteViewModelKairosImpl(
 
     /** These fields are not used for satellite icons currently */
     override val roaming: KairosState<Boolean> = stateOf(false)
+    override val isRoamingVisible: KairosState<Boolean> = stateOf(false)
     override val networkTypeBackground: KairosState<Icon.Resource?> = stateOf(null)
     override val activityInVisible: KairosState<Boolean> = stateOf(false)
     override val activityOutVisible: KairosState<Boolean> = stateOf(false)
     override val activityContainerVisible: KairosState<Boolean> = stateOf(false)
+    override val smallMobileData: KairosState<Boolean> = stateOf(false)
 }
 
 /** Terrestrial (cellular) icon. */
@@ -338,6 +347,23 @@ private class CellularIconViewModelKairos(
             }
         }
 
+    override val isRoamingVisible: KairosState<Boolean> =
+        combine(
+            iconInteractor.isRoaming,
+            iconInteractor.isRoamingForceHidden
+        ) { isRoaming, isHidden ->
+            isRoaming && !isHidden
+        }.also {
+            onActivated {
+                logDiffsForTable(
+                    name = nameTag { "CellularIconViewModelKairos(subId=$subscriptionId).isRoamingVisible" },
+                    it,
+                    iconInteractor.tableLogBuffer,
+                    columnName = "roamingVisible",
+                )
+            }
+        }
+
     private val activity: KairosState<DataActivityModel?> =
         if (!constants.shouldShowActivityConfig) {
             stateOf(null)
@@ -357,4 +383,6 @@ private class CellularIconViewModelKairos(
         } else {
             activity.map { it != null && (it.hasActivityIn || it.hasActivityOut) }
         }
+
+    override val smallMobileData: KairosState<Boolean> = iconInteractor.smallMobileData
 }

@@ -889,13 +889,9 @@ public class ShortcutService extends IShortcutService.Stub {
         mMaxShortcutsPerApp = Math.max(0, (int) parser.getLong(
                 ConfigConstants.KEY_MAX_SHORTCUTS_PER_APP, DEFAULT_MAX_SHORTCUTS_PER_APP));
 
-        final int iconDimensionDp = Math.max(1, injectIsLowRamDevice()
-                ? (int) parser.getLong(
+        final int iconDimensionDp = Math.max(1, (int) parser.getLong(
                 ConfigConstants.KEY_MAX_ICON_DIMENSION_DP_LOWRAM,
-                DEFAULT_MAX_ICON_DIMENSION_LOWRAM_DP)
-                : (int) parser.getLong(
-                ConfigConstants.KEY_MAX_ICON_DIMENSION_DP,
-                DEFAULT_MAX_ICON_DIMENSION_DP));
+                DEFAULT_MAX_ICON_DIMENSION_LOWRAM_DP));
 
         mMaxIconDimension = injectDipToPixel(iconDimensionDp);
 
@@ -1018,7 +1014,7 @@ public class ShortcutService extends IShortcutService.Stub {
         if (bundle == null) return;
 
         out.startTag(null, tag);
-        bundle.saveToXml(out);
+        ShortcutStringExtras.write(out, bundle);
         out.endTag(null, tag);
     }
 
@@ -2167,6 +2163,8 @@ public class ShortcutService extends IShortcutService.Stub {
         if (si == null) {
             return null;
         }
+        // Measure every field that can survive fixUpIncomingShortcutInfo().
+        si.clearFlags(ShortcutInfo.FLAG_KEY_FIELDS_ONLY);
         if (isWithinMaxSize(si, parcel)) {
             return si; // Already valid.
         }

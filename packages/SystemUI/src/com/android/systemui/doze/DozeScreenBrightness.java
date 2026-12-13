@@ -312,6 +312,19 @@ public class DozeScreenBrightness extends BroadcastReceiver implements DozeMachi
     }
 
     private float computeBrightness(int sensorValue) {
+        boolean customDozeBrightnessEnabled = Settings.Secure.getIntForUser(
+                mContext.getContentResolver(),
+                Settings.Secure.CUSTOM_DOZE_BRIGHTNESS,
+                0,
+                UserHandle.USER_CURRENT) != 0;
+        int customDozeBrightness = customDozeBrightnessEnabled ? Settings.Secure.getIntForUser(
+                mContext.getContentResolver(),
+                Settings.Secure.DOZE_BRIGHTNESS,
+                35,
+                UserHandle.USER_CURRENT) : -1;
+        if (customDozeBrightness >= 0) {
+            return customDozeBrightness / 100f;
+        }
         if (sensorValue < 0 || sensorValue >= mSensorToBrightness.length) {
             return -1;
         }
@@ -323,13 +336,27 @@ public class DozeScreenBrightness extends BroadcastReceiver implements DozeMachi
     }
 
     private void resetBrightnessToDefault() {
+        float defaultDozeBrightness = mDisplayManager.getDefaultDozeBrightness(mContext.getDisplayId());
         mDozeService.setDozeScreenBrightness(clampToDimBrightnessForScreenOff(
-                clampToUserSettingOrAutoBrightness(mDefaultDozeBrightness)));
+                clampToUserSettingOrAutoBrightness(defaultDozeBrightness)));
         mDozeHost.setAodDimmingScrim(0f);
         mDozeHost.setAodWallpaperDimmingScrim(0f);
     }
 
     private float clampToUserSetting(float brightness) {
+        boolean customDozeBrightnessEnabled = Settings.Secure.getIntForUser(
+                mContext.getContentResolver(),
+                Settings.Secure.CUSTOM_DOZE_BRIGHTNESS,
+                0,
+                UserHandle.USER_CURRENT) != 0;
+        int customDozeBrightness = customDozeBrightnessEnabled ? Settings.Secure.getIntForUser(
+                mContext.getContentResolver(),
+                Settings.Secure.DOZE_BRIGHTNESS,
+                35,
+                UserHandle.USER_CURRENT) : -1;
+        if (customDozeBrightness >= 0) {
+            return customDozeBrightness / 100f;
+        }
         int screenBrightnessModeSetting = mSystemSettings.getIntForUser(
                 Settings.System.SCREEN_BRIGHTNESS_MODE,
                 Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL, UserHandle.USER_CURRENT);
@@ -341,6 +368,19 @@ public class DozeScreenBrightness extends BroadcastReceiver implements DozeMachi
     }
 
     private float clampToUserSettingOrAutoBrightness(float brightness) {
+        boolean customDozeBrightnessEnabled = Settings.Secure.getIntForUser(
+                mContext.getContentResolver(),
+                Settings.Secure.CUSTOM_DOZE_BRIGHTNESS,
+                0,
+                UserHandle.USER_CURRENT) != 0;
+        int customDozeBrightness = customDozeBrightnessEnabled ? Settings.Secure.getIntForUser(
+                mContext.getContentResolver(),
+                Settings.Secure.DOZE_BRIGHTNESS,
+                35,
+                UserHandle.USER_CURRENT) : -1;
+        if (customDozeBrightness >= 0) {
+            return customDozeBrightness / 100f;
+        }
         return Math.min(brightness, getScreenBrightness());
     }
 

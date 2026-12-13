@@ -288,7 +288,14 @@ public final class Choreographer {
      * @hide
      */
     public void onWaitForBufferRelease(long durationNanos) {
-        if (durationNanos > mLastFrameIntervalNanos / 2) {
+        final long frameIntervalNanos = mLastFrameIntervalNanos > 0
+                ? mLastFrameIntervalNanos : mFrameIntervalNanos;
+        if (frameIntervalNanos <= 0) {
+            return;
+        }
+        final long thresholdNanos = Math.max(2 * TimeUtils.NANOS_PER_MS,
+                Math.min(frameIntervalNanos / 2, 4 * TimeUtils.NANOS_PER_MS));
+        if (durationNanos >= thresholdNanos) {
             mBufferStuffingState.isStuffed.set(true);
         }
     }
@@ -1121,7 +1128,9 @@ public final class Choreographer {
                 // Calculating jitter involves using the original frame time without
                 // adjustments from buffer stuffing
                 final long jitterNanos = startNanos - frameTimeNanos;
-                if (jitterNanos >= frameIntervalNanos) {
+                if (jitterNanos >= frameIntervalNanos
+                        && (timeline.mVsyncId != FrameInfo.INVALID_VSYNC_ID
+                        || vsyncEventData.frameInterval != -1)) {
                     frameTimeNanos = startNanos;
                     if (frameIntervalNanos == 0) {
                         Log.i(TAG, "Vsync data empty due to timeout");

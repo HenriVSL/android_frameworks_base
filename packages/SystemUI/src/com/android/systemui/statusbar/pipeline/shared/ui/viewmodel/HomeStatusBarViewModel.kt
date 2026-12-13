@@ -85,6 +85,7 @@ import com.android.systemui.statusbar.policy.domain.interactor.DeviceProvisionin
 import com.android.systemui.statusbar.quickactions.ime.domain.interactor.ImeIndicatorChipInteractor
 import com.android.systemui.statusbar.quickactions.popups.StatusBarPopupChips
 import com.android.systemui.statusbar.quickactions.popups.ui.viewmodel.StatusBarPopupChipsViewModel
+import com.android.systemui.statusbar.featurepods.popups.ui.viewmodel.StatusBarPopupChipsViewModel as FeaturePodsStatusBarPopupChipsViewModel
 import com.android.systemui.statusbar.quickactions.shared.model.QuickActionChipModel
 import com.android.systemui.statusbar.systemstatusicons.domain.interactor.SystemStatusIconBlocklistInteractor
 import com.android.systemui.statusbar.systemstatusicons.ui.viewmodel.SystemStatusIconsViewModel
@@ -196,6 +197,9 @@ interface HomeStatusBarViewModel : Activatable {
     /** The popup chips that should be shown on the right-hand side of the status bar. */
     val popupChips: List<QuickActionChipModel>
 
+    /** The popup chips that should be shown for the Dynamic Island. */
+    val dynamicIslandChips: List<com.android.systemui.statusbar.featurepods.popups.ui.model.PopupChipModel.Shown>
+
     /**
      * True if the status bar should be visible.
      *
@@ -302,6 +306,7 @@ constructor(
     shareToAppChipViewModel: ShareToAppChipViewModel,
     @DisplayAware private val ongoingActivityChipsViewModel: OngoingActivityChipsViewModel,
     statusBarPopupChipsViewModelFactory: StatusBarPopupChipsViewModel.Factory,
+    featurePodsStatusBarPopupChipsViewModelFactory: FeaturePodsStatusBarPopupChipsViewModel.Factory,
     @DisplayAware animations: SystemStatusEventAnimationInteractor,
     @DisplayAware statusBarContentInsetsViewModel: StatusBarContentInsetsViewModel,
     @DisplayAware bgDisplayScope: CoroutineScope,
@@ -318,6 +323,10 @@ constructor(
 
     private val statusBarPopupChips by lazy {
         statusBarPopupChipsViewModelFactory.create(thisDisplayId)
+    }
+
+    private val featurePodsStatusBarPopupChips by lazy {
+        featurePodsStatusBarPopupChipsViewModelFactory.create()
     }
 
     override val systemStatusIconBlockListInteractor: SystemStatusIconBlocklistInteractor =
@@ -350,6 +359,9 @@ constructor(
 
     override val popupChips
         get() = statusBarPopupChips.shownQuickActionChips
+
+    override val dynamicIslandChips: List<com.android.systemui.statusbar.featurepods.popups.ui.model.PopupChipModel.Shown>
+        get() = featurePodsStatusBarPopupChips.shownPopupChips
 
     override val areNotificationsLightsOut: Flow<Boolean> =
         combine(
@@ -679,6 +691,7 @@ constructor(
             if (StatusBarPopupChips.isEnabled) {
                 launch { statusBarPopupChips.activate() }
             }
+            launch { featurePodsStatusBarPopupChips.activate() }
             launch { uiEventLogger.hydrateUiEventLogging(chipsFlow = chipsVisibilityModel) }
             awaitCancellation()
         }

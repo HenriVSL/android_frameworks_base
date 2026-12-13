@@ -152,7 +152,7 @@ final class HandwritingModeController {
 
     OptionalInt getCurrentRequestId() {
         if (mHandwritingSurface == null) {
-            Slog.e(TAG, "Cannot get requestId: Handwriting was not initialized.");
+            //Slog.e(TAG, "Cannot get requestId: Handwriting was not initialized.");
             return OptionalInt.empty();
         }
         return OptionalInt.of(mCurrentRequestId);
@@ -245,6 +245,8 @@ final class HandwritingModeController {
         mDelegationIdleTimeoutRunnable =  () -> {
             Slog.d(TAG, "Stylus handwriting delegation idle timed-out.");
             clearPendingHandwritingDelegation();
+            mRecordingGesture = false;
+            mRecordingGestureAfterStylusUp = false;
             if (mHandwritingBuffer != null) {
                 mHandwritingBuffer.forEach(MotionEvent::recycle);
                 mHandwritingBuffer.clear();

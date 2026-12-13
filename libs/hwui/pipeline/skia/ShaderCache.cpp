@@ -36,8 +36,8 @@ namespace skiapipeline {
 
 // Cache size limits.
 static const size_t maxKeySize = 1024;
-static const size_t maxValueSize = 2 * 1024 * 1024;
-static const size_t maxTotalSize = 4 * 1024 * 1024;
+static const size_t maxValueSize = 4 * 1024 * 1024;
+static const size_t maxTotalSize = 32 * 1024 * 1024;
 static_assert(maxKeySize + maxValueSize < maxTotalSize);
 
 ShaderCache::ShaderCache() {
@@ -84,6 +84,8 @@ bool ShaderCache::validateCache(const void* identity, ssize_t size) {
 void ShaderCache::initShaderDiskCache(const void* identity, ssize_t size) {
     ATRACE_NAME("initShaderDiskCache");
     std::lock_guard lock(mMutex);
+
+    if (mInitialized) return;
 
     // Emulators can switch between different renders either as part of config
     // or snapshot migration. Also, program binaries may not work well on some

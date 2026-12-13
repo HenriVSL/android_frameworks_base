@@ -150,4 +150,8 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
         super.onTouchEvent(event)
         event.recycle()
     }
+
+    override fun hasOverlappingRendering(): Boolean {
+        return false
+    }
 }

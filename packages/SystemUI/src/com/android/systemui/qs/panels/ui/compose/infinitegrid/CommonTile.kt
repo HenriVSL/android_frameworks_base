@@ -17,10 +17,15 @@
 package com.android.systemui.qs.panels.ui.compose.infinitegrid
 
 import android.content.Context
+import android.graphics.Matrix
+import android.graphics.Path
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.AnimatedVectorDrawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.VectorDrawable
 import android.text.TextUtils
+import android.util.PathParser
 import androidx.annotation.VisibleForTesting
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.graphics.res.animatedVectorResource
@@ -39,6 +44,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -69,6 +75,7 @@ import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.DefaultAlpha
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
@@ -84,13 +91,18 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.android.compose.modifiers.size
 import com.android.compose.modifiers.thenIf
 import com.android.compose.ui.graphics.painter.rememberDrawablePainter
+import com.android.systemui.qs.composefragment.LocalQsScrolling
 import com.android.systemui.common.shared.model.Icon
 import com.android.systemui.common.ui.compose.Icon
 import com.android.systemui.common.ui.compose.load
@@ -114,6 +126,120 @@ private const val TEST_TAG_TILE_ICON = "qs_tile_icon"
 private const val TEST_TAG_TOGGLE = "qs_tile_toggle_target"
 private const val TEST_TAG_SMALL = "qs_tile_small"
 private const val TEST_TAG_LARGE = "qs_tile_large"
+
+@Composable
+fun ClassicTileContent(
+    label: String,
+    secondaryLabel: String?,
+    iconProvider: Context.() -> Icon,
+    iconShapeKey: String,
+    colors: TileColors,
+    labelHide: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val isNoBackground = iconShapeKey in QSTileIconShapes.NO_BACKGROUND_KEYS
+    val iconShape = remember(iconShapeKey) {
+        QSTileIconShapes.shapeForKey(iconShapeKey)
+    }
+
+    val overlayPathData = remember(iconShapeKey) {
+        QSTileIconShapes.OVERLAY_BY_KEY[iconShapeKey]
+    }
+    val overlayPath = remember(overlayPathData) {
+        overlayPathData?.let { pathData ->
+            try {
+                PathParser.createPathFromPathData(pathData)
+            } catch (_: RuntimeException) {
+                null
+            }
+        }
+    }
+
+    val animatedColor by animateColorAsState(colors.background, label = "QSTileCircleBgColor")
+    val animatedOutlineColor by animateColorAsState(colors.outline, label = "QSTileOutlineColor")
+
+    val classicIconSize = rememberClassicTileIconSize()
+    val boxHeight = if (labelHide) classicIconSize else classicIconSize - 8.dp
+    val iconSize = boxHeight * 0.5f
+
+    Column(
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(boxHeight)
+                .thenIf(!isNoBackground) {
+                    Modifier
+                        .clip(iconShape)
+                        .drawBehind {
+                            val brush: Brush? = colors.iconBackgroundGradient ?: colors.tileBackgroundGradient
+                            if (brush != null) {
+                                drawRect(brush = brush)
+                            } else {
+                                drawRect(color = animatedColor)
+                            }
+                        }
+                }
+                .thenIf(overlayPath != null) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        overlayPath?.let { path ->
+                            val scaledPath = Path(path)
+                            val matrix = Matrix()
+                            matrix.setScale(size.width / 100f, size.height / 100f)
+                            scaledPath.transform(matrix)
+                            drawPath(
+                                path = scaledPath.asComposePath(),
+                                color = animatedOutlineColor,
+                            )
+                        }
+                    }
+                },
+        ) {
+            SmallTileContent(
+                iconProvider = iconProvider,
+                color = if (!isNoBackground) colors.icon else animatedOutlineColor,
+                size = { iconSize },
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+
+        if (!labelHide) {
+            val animatedLabelColor by animateColorAsState(colors.classicLabel, label = "QSTileLabelColor")
+            val animatedSecondaryLabelColor by
+                animateColorAsState(colors.classicSecondaryLabel, label = "QSTileSecondaryLabelColor")
+            TileLabel(
+                text = label,
+                color = { animatedLabelColor },
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = (classicIconSize * 0.15625f).value.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    hyphens = Hyphens.Auto,
+                ),
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .fillMaxWidth(),
+            )
+            if (!TextUtils.isEmpty(secondaryLabel)) {
+                TileLabel(
+                    text = secondaryLabel ?: "",
+                    color = { animatedSecondaryLabelColor },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = (classicIconSize * 0.13f).value.sp,
+                        fontWeight = FontWeight.Normal,
+                        textAlign = TextAlign.Center,
+                        hyphens = Hyphens.Auto,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun LargeTileContent(
@@ -147,7 +273,14 @@ fun LargeTileContent(
                 Modifier.size(CommonTileDefaults.ToggleTargetSize).thenIf(isDualTarget) {
                     Modifier.borderOnFocus(color = focusBorderColor, iconShape.topEnd)
                         .clip(iconShape)
-                        .drawBehind { drawRect(animatedBackgroundColor) }
+                        .drawBehind {
+                            val brush: Brush? = colors.iconBackgroundGradient
+                            if (brush != null) {
+                                drawRect(brush = brush)
+                            } else {
+                                drawRect(animatedBackgroundColor)
+                            }
+                        }
                         // apply the squish effect after the bg is drawn
                         .verticalSquish(squishiness)
                         .combinedClickable(
@@ -214,7 +347,9 @@ fun LargeTileLabels(
     Column(verticalArrangement = Arrangement.Center, modifier = modifier.fillMaxHeight()) {
         TileLabel(
             text = label,
-            style = MaterialTheme.typography.titleSmallEmphasized,
+            style = MaterialTheme.typography.titleSmallEmphasized.copy(
+                fontWeight = FontWeight.SemiBold,
+            ),
             color = { animatedLabelColor },
             isVisible = isVisible,
         )
@@ -222,7 +357,9 @@ fun LargeTileLabels(
             TileLabel(
                 secondaryLabel ?: "",
                 color = { animatedSecondaryLabelColor },
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Normal,
+                ),
                 isVisible = isVisible,
                 modifier =
                     Modifier.thenIf(
@@ -306,7 +443,19 @@ fun SmallTileContent(
             contentScale = ContentScale.Crop,
         )
     } else {
-        Icon(icon = icon, tint = animatedColor, modifier = iconModifier)
+        // painterResource only supports vector and bitmap drawables
+        val safeIcon =
+            if (
+                icon is Icon.Resource &&
+                    loadedDrawable != null &&
+                    loadedDrawable !is VectorDrawable &&
+                    loadedDrawable !is BitmapDrawable
+            ) {
+                Icon.Loaded(loadedDrawable, icon.contentDescription, icon.resId)
+            } else {
+                icon
+            }
+        Icon(icon = safeIcon, tint = animatedColor, modifier = iconModifier)
     }
 }
 
@@ -320,7 +469,8 @@ private fun TileLabel(
 ) {
     var textSize by remember { mutableIntStateOf(0) }
 
-    val iterations = if (isVisible()) TILE_MARQUEE_ITERATIONS else 0
+    val isScrolling = LocalQsScrolling.current
+    val iterations = if (isVisible() && !isScrolling) TILE_MARQUEE_ITERATIONS else 0
 
     BasicText(
         text = text,

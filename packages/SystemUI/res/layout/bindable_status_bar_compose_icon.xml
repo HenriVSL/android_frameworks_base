@@ -20,6 +20,8 @@
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
     android:gravity="center_vertical"
+    android:clipChildren="false"
+    android:clipToPadding="false"
     >
 
     <androidx.compose.ui.platform.ComposeView
@@ -27,6 +29,8 @@
         android:layout_height="@dimen/status_bar_bindable_icon_size"
         android:layout_width="wrap_content"
         android:layout_gravity="center_vertical"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         />
 
 </com.android.systemui.statusbar.pipeline.shared.ui.view.SingleBindableStatusBarComposeIconView>

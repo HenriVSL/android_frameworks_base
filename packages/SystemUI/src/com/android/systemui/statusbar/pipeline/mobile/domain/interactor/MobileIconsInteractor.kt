@@ -130,6 +130,9 @@ interface MobileIconsInteractor {
     /** True if we're configured to force-hide the mobile icons and false otherwise. */
     val isForceHidden: Flow<Boolean>
 
+    /** True if we're configured to force-hide the roaming and false otherwise. */
+    val isRoamingForceHidden: Flow<Boolean>
+
     /**
      * True if the device-level service state (with -1 subscription id) reports emergency calls
      * only. This value is only useful when there are no other subscriptions OR all existing
@@ -323,26 +326,29 @@ constructor(
             }
             .stateIn(scope, SharingStarted.WhileSubscribed(), emptyList())
 
-    override val isStackable =
-        if (NewStatusBarIcons.isEnabled) {
-            icons.flatMapLatest { icons ->
-                if (icons.isEmpty()) {
-                    flowOf(false)
-                } else {
-                    combine(icons.map { it.signalLevelIcon }) { signalLevelIcons ->
-                        // These are only stackable if:
-                        // - They are cellular
-                        // - There's exactly two
-                        // - They have the same number of levels
-                        signalLevelIcons
-                            .filterIsInstance<SignalIconModel.CellularTypeIconModel.Cellular>()
-                            .let { it.size == 2 && it[0].numberOfLevels == it[1].numberOfLevels }
+    override val isStackable: StateFlow<Boolean> =
+    if (NewStatusBarIcons.isEnabled) {
+        icons.flatMapLatest { iconsList ->
+            when {
+                iconsList.isEmpty() -> flowOf(false)
+                iconsList.size != 2 -> flowOf(false)
+                else -> {
+                    combine(
+                        iconsList[0].disableStackedMobileIcons,
+                        iconsList[0].signalLevelIcon,
+                        iconsList[1].signalLevelIcon
+                    ) { disableStacking, icon0, icon1 ->
+                        !disableStacking &&
+                        icon0 is SignalIconModel.CellularTypeIconModel.Cellular &&
+                        icon1 is SignalIconModel.CellularTypeIconModel.Cellular &&
+                        icon0.numberOfLevels == icon1.numberOfLevels
                     }
                 }
             }
-        } else {
-            flowOf(false)
-        }
+        }.stateIn(scope, SharingStarted.WhileSubscribed(), false)
+    } else {
+        flowOf(false).stateIn(scope, SharingStarted.WhileSubscribed(), false)
+    }
 
     /**
      * Copied from the old pipeline. We maintain a 2s period of time where we will keep the
@@ -441,6 +447,11 @@ constructor(
             .map { it.contains(ConnectivitySlot.MOBILE) }
             .stateIn(scope, SharingStarted.WhileSubscribed(), false)
 
+    override val isRoamingForceHidden: Flow<Boolean> =
+        connectivityRepository.forceHiddenSlots
+            .map { it.contains(ConnectivitySlot.ROAMING) }
+            .stateIn(scope, SharingStarted.WhileSubscribed(), false)
+
     override val isDeviceInEmergencyCallsOnlyMode: Flow<Boolean> =
         mobileConnectionsRepo.isDeviceEmergencyCallCapable
 
@@ -460,6 +471,7 @@ constructor(
                 defaultMobileIconGroup,
                 isDefaultConnectionFailed,
                 isForceHidden,
+                isRoamingForceHidden,
                 mobileConnectionsRepo.getRepoForSubId(subId),
                 context,
             )

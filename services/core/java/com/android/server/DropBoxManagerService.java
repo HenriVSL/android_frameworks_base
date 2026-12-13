@@ -534,8 +534,6 @@ public final class DropBoxManagerService extends SystemService {
     public void addEntry(String tag, EntrySource entry, int flags) {
         File temp = null;
         try {
-            Slog.i(TAG, "add tag=" + tag + " isTagEnabled=" + isTagEnabled(tag)
-                    + " flags=0x" + Integer.toHexString(flags));
             if ((flags & DropBoxManager.IS_EMPTY) != 0) throw new IllegalArgumentException();
 
             init();
@@ -947,6 +945,15 @@ public final class DropBoxManagerService extends SystemService {
             if (hashCode() > o.hashCode()) return 1;
             return 0;
         }
+
+        @Override
+        public boolean equals(Object o) {
+            if (o instanceof FileList l) {
+                return compareTo(l) == 0;
+            }
+
+            return false;
+        }
     }
 
     /**
@@ -975,6 +982,15 @@ public final class DropBoxManagerService extends SystemService {
             if (comp != 0) return comp;
 
             return Integer.compare(hashCode(), o.hashCode());
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (o instanceof EntryFile e) {
+                return compareTo(e) == 0;
+            }
+
+            return false;
         }
 
         /**
@@ -1252,8 +1268,7 @@ public final class DropBoxManagerService extends SystemService {
                 Settings.Global.DROPBOX_AGE_SECONDS, DEFAULT_AGE_SECONDS);
         mMaxFiles = Settings.Global.getInt(mContentResolver,
                 Settings.Global.DROPBOX_MAX_FILES,
-                (ActivityManager.isLowRamDeviceStatic()
-                        ?  DEFAULT_MAX_FILES_LOWRAM : DEFAULT_MAX_FILES));
+                DEFAULT_MAX_FILES_LOWRAM);
         long curTimeMillis = System.currentTimeMillis();
         long cutoffMillis = curTimeMillis - ageSeconds * 1000;
         while (!mAllFiles.contents.isEmpty()) {

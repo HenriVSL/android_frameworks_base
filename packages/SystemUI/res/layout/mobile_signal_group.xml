@@ -23,7 +23,9 @@
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
     android:layout_gravity="center_vertical"
-    android:orientation="horizontal">
+    android:orientation="horizontal"
+    android:clipChildren="false"
+    android:clipToPadding="false">
     <FrameLayout
         android:layout_height="17dp"
         android:layout_width="wrap_content"
@@ -62,7 +64,9 @@
     <FrameLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="center_vertical">
+        android:layout_gravity="center_vertical"
+        android:clipChildren="false"
+        android:clipToPadding="false">
         <com.android.systemui.statusbar.AnimatedImageView
             android:id="@+id/mobile_signal"
             android:layout_height="@dimen/qs_header_mobile_icon_size"
@@ -75,6 +79,15 @@
             android:layout_height="wrap_content"
             android:src="@drawable/stat_sys_roaming"
             android:contentDescription="@string/data_connection_roaming"
+            android:visibility="gone" />
+        <ImageView
+            android:id="@+id/mobile_type_small"
+            android:layout_width="9.5dp"
+            android:layout_height="5.0dp"
+            android:layout_marginTop="-2.5dp"
+            android:layout_gravity="start|top"
+            android:adjustViewBounds="true"
+            android:gravity="start|top"
             android:visibility="gone" />
     </FrameLayout>
 </com.android.keyguard.AlphaOptimizedLinearLayout>

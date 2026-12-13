@@ -39,7 +39,7 @@ class ShareScreenPrivacyIndicatorViewModel
 @AssistedInject
 constructor(
     shareScreenPrivacyIndicatorInteractor: ShareScreenPrivacyIndicatorInteractor,
-    private val popupViewModelFactory: ShareScreenPrivacyIndicatorPopupViewModel.Factory,
+    val popupViewModelFactory: ShareScreenPrivacyIndicatorPopupViewModel.Factory,
 ) : StatusBarPopupChipViewModel, HydratedActivatable() {
 
     override val chip: QuickActionChipModel by

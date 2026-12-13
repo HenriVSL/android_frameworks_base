@@ -69,15 +69,20 @@ fun <T> splitInRowsSequence(
     tiles: List<SizedTile<T>>,
     columns: Int,
 ): Sequence<List<SizedTile<T>>> = sequence {
-    val row = TileRow<T>(columns)
+    val safeColumns = maxOf(1, columns)
+    val row = TileRow<T>(safeColumns)
     for (tile in tiles) {
-        check(tile.width <= columns)
-        if (!row.maybeAddTile(tile)) {
+        val clampedTile = if (tile.width > safeColumns) {
+            SizedTileImpl(tile.tile, safeColumns)
+        } else {
+            tile
+        }
+        if (!row.maybeAddTile(clampedTile)) {
             // Couldn't add tile to previous row, create a row with the current tiles
             // and start a new one
             yield(row.tiles)
             row.clear()
-            row.maybeAddTile(tile)
+            row.maybeAddTile(clampedTile)
         }
     }
     if (row.tiles.isNotEmpty()) {

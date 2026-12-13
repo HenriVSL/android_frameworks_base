@@ -93,6 +93,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
@@ -459,7 +460,11 @@ constructor(
         bgExecutor.execute {
             globalSettings.registerContentObserverSync(
                 Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
-                animationScaleObserver,
+                animationScaleObserver
+            )
+            secureSettings.registerContentObserverSync(
+                Settings.Secure.getUriFor(Settings.Secure.MEDIA_SQUIGGLE_ANIMATION),
+                animationScaleObserver
             )
         }
     }
@@ -532,10 +537,10 @@ constructor(
     @VisibleForTesting
     internal fun listenForLockscreenSettingChanges(scope: CoroutineScope): Job {
         return scope.launch {
-            secureSettings
-                .observerFlow(UserHandle.USER_ALL, Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN)
-                // query to get initial value
-                .onStart { emit(Unit) }
+            combine(
+                secureSettings.observerFlow(UserHandle.USER_ALL, Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN).onStart { emit(Unit) },
+                secureSettings.observerFlow(UserHandle.USER_ALL, "infinity_bar_lockscreen_media_enabled").onStart { emit(Unit) }
+            ) { _, _ -> }
                 .map { getMediaLockScreenSetting() }
                 .distinctUntilChanged()
                 .flowOn(backgroundDispatcher)
@@ -559,7 +564,12 @@ constructor(
 
     private suspend fun getMediaLockScreenSetting(): Boolean {
         return withContext(backgroundDispatcher) {
-            secureSettings.getBoolForUser(
+            val isInfinityBarMediaEnabled = secureSettings.getBoolForUser(
+                "infinity_bar_lockscreen_media_enabled",
+                false,
+                UserHandle.USER_CURRENT,
+            )
+            !isInfinityBarMediaEnabled && secureSettings.getBoolForUser(
                 Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN,
                 true,
                 UserHandle.USER_CURRENT,

@@ -76,6 +76,10 @@ class FakeMobileIconInteractor(override val tableLogBuffer: TableLogBuffer) : Mo
             )
         )
 
+    override val disableStackedMobileIcons = MutableStateFlow(false)
+
+    override val smallMobileData = MutableStateFlow(false)
+
     fun setIsDataEnabled(enabled: Boolean) {
         _isDataEnabled.value = enabled
     }

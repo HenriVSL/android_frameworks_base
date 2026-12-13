@@ -138,6 +138,7 @@ import android.app.PendingIntent;
 import android.app.ProgressDialog;
 import android.app.SearchManager;
 import android.app.UiModeManager;
+import android.app.contextualsearch.ContextualSearchManager;
 import android.bluetooth.BluetoothProfile;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
@@ -197,6 +198,8 @@ import android.os.UserHandle;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.pocket.IPocketCallback;
+import android.pocket.PocketManager;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.provider.Settings.Secure;
@@ -207,6 +210,7 @@ import android.service.dreams.IDreamManager;
 import android.service.vr.IPersistentVrStateCallbacks;
 import android.speech.RecognizerIntent;
 import android.telecom.TelecomManager;
+import android.text.TextUtils;
 import android.util.Log;
 import android.util.MathUtils;
 import android.util.MutableBoolean;
@@ -231,6 +235,7 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.autofill.AutofillManagerInternal;
 import android.widget.Toast;
+import android.text.TextUtils;
 
 import com.android.internal.R;
 import com.android.internal.annotations.SystemServerLock;
@@ -262,8 +267,10 @@ import com.android.server.SystemServiceManager;
 import com.android.server.UiThread;
 import com.android.server.input.InputManagerInternal;
 import com.android.server.inputmethod.InputMethodManagerInternal;
+import com.android.server.pm.LauncherAppsService.LauncherAppsServiceInternal;
 import com.android.server.pm.UserManagerInternal;
 import com.android.server.policy.keyguard.KeyguardServiceDelegate;
+import com.android.server.policy.pocket.PocketLock;
 import com.android.server.statusbar.StatusBarManagerInternal;
 import com.android.server.vr.VrManagerInternal;
 import com.android.server.wallpaper.WallpaperManagerInternal;
@@ -275,10 +282,13 @@ import com.android.server.wm.WindowManagerInternal.AppTransitionListener;
 
 import dalvik.system.PathClassLoader;
 
+import lineageos.hardware.LineageHardwareManager;
 import lineageos.providers.LineageSettings;
 
 import org.lineageos.internal.buttons.LineageButtons;
 import org.lineageos.internal.util.ActionUtils;
+
+import org.rising.server.ShakeGestureService;
 
 import java.io.File;
 import java.io.FileNotFoundException;
@@ -305,6 +315,7 @@ import java.util.function.Supplier;
 public class PhoneWindowManager implements WindowManagerPolicy {
     static final String TAG = "WindowManager";
     static final boolean localLOGV = false;
+    static final boolean DEBUG = false;
     static final boolean DEBUG_INPUT = false;
     static final boolean DEBUG_KEYGUARD = false;
     static final boolean DEBUG_WAKEUP = false;
@@ -345,6 +356,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     static final int LONG_PRESS_POWER_ASSISTANT = 5; // Settings.Secure.ASSISTANT
     static final int LONG_PRESS_POWER_GO_TO_SLEEP = 6;
     static final int LONG_PRESS_POWER_TORCH = 7;
+    static final int LONG_PRESS_POWER_HIDE_POCKET_LOCK = 8;
 
     // must match: config_veryLongPresOnPowerBehavior in config.xml
     // The config value can be overridden using Settings.Global.POWER_BUTTON_VERY_LONG_PRESS
@@ -511,6 +523,11 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     private boolean mHasFeatureLeanback;
     private boolean mHasFeatureHdmiCec;
 
+    // Double-tap-to-doze
+    private boolean mDoubleTapToWake;
+    private boolean mDoubleTapToDoze;
+    private boolean mNativeDoubleTapToDozeAvailable;
+
     // Assigned on main thread, accessed on UI thread
     volatile VrManagerInternal mVrManagerInternal;
 
@@ -579,8 +596,8 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     // finish sleeping
     // 2. group 1 to start waking, and then group 2 to also start waking before group 1 could
     // finish waking
-    volatile int mPendingSleepingGroup;
-    volatile int mPendingWakeupGroup;
+    volatile int mPendingSleepingGroup = Display.INVALID_DISPLAY_GROUP;
+    volatile int mPendingWakeupGroup = Display.INVALID_DISPLAY_GROUP;
     volatile boolean mRecentsVisible;
     volatile boolean mNavBarVirtualKeyHapticFeedbackEnabled = true;
     volatile boolean mPictureInPictureVisible;
@@ -660,6 +677,8 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     boolean mWakeOnAppSwitchKeyPress;
     boolean mWakeOnCameraKeyPress;
     boolean mWakeOnVolumeKeyPress;
+    @VisibleForTesting
+    int mRepeatingVolumeKeyCode = KeyEvent.KEYCODE_UNKNOWN;
 
     // During wakeup by volume keys, we still need to capture subsequent events
     // until the key is released. This is required since the beep sound is produced
@@ -678,6 +697,15 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     Intent mDeskDockIntent;
     Intent mVrHeadsetHomeIntent;
 
+    // User defined hw key config
+    boolean mHardwareKeysDisable = false;
+    boolean mSwapCapacitiveKeys = false;
+    ANBIHandler mANBIHandler;
+    private volatile boolean mANBIEnabled;
+    private final Object mPointerListenerLock = new Object();
+    private boolean mANBIRegistered;
+    private ShakeGestureService mShakeGestures;
+
     // Tracks user-customisable behavior for certain key events
     private Action mBackLongPressAction;
     private Action mHomeLongPressAction;
@@ -688,7 +716,12 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     private Action mAssistLongPressAction;
     private Action mAppSwitchPressAction;
     private Action mAppSwitchLongPressAction;
+    private Action mAppSwitchDoubleTapAction;
+    private Action mCornerLongSwipeAction;
     private Action mEdgeLongSwipeAction;
+    private volatile Action mThreeFingersSwipeAction;
+    private volatile Action mQuickTapAction = QUICK_TAP_DEFAULT_ACTION;
+    private Action mShakeGestureAction;
 
     // support for activating the lock screen while the screen is on
     private HashSet<Integer> mAllowLockscreenWhenOnDisplays = new HashSet<>();
@@ -808,6 +841,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     // Lineage additions
     private static final int MSG_TOGGLE_TORCH = 100;
     private static final int MSG_CAMERA_LONG_PRESS = 101;
+    private static final int MSG_VOLUME_KEY_REPEAT = 102;
 
     private CameraManager mCameraManager;
     private String mRearFlashCameraId;
@@ -816,9 +850,40 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     private int mTorchTimeout;
     private PendingIntent mTorchOffPendingIntent;
 
+    private LineageHardwareManager mLineageHardware;
+
     private boolean mLongSwipeDown;
     private CameraAvailbilityListener mCameraAvailabilityListener;
     private ScreenshotHelper mScreenshotHelper;
+
+    private boolean mGlobalActionsOnLockEnable = true;
+
+    private ThreeFingersSwipeListener mThreeFingersSwipe;
+    private volatile boolean mThreeFingersSwipeHasAction;
+
+    private PocketManager mPocketManager;
+    private PocketLock mPocketLock;
+    private boolean mPocketLockShowing;
+    private boolean mIsDeviceInPocket;
+    private final IPocketCallback mPocketCallback = new IPocketCallback.Stub() {
+
+        @Override
+        public void onStateChanged(boolean isDeviceInPocket, int reason) {
+            boolean wasDeviceInPocket = mIsDeviceInPocket;
+            if (reason == PocketManager.REASON_SENSOR) {
+                mIsDeviceInPocket = isDeviceInPocket;
+            } else {
+                mIsDeviceInPocket = false;
+            }
+            if (wasDeviceInPocket != mIsDeviceInPocket) {
+                handleDevicePocketStateChanged();
+                //if (mKeyHandler != null) {
+                    //mKeyHandler.setIsInPocket(mIsDeviceInPocket);
+                //}
+            }
+        }
+
+    };
 
     private class PolicyHandler extends Handler {
 
@@ -912,6 +977,16 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 case MSG_CAMERA_LONG_PRESS:
                     mIsLongPress = true;
                     break;
+                case MSG_VOLUME_KEY_REPEAT: {
+                    int repeatKeyCode = msg.arg1;
+                    if (mRepeatingVolumeKeyCode == repeatKeyCode) {
+                        dispatchVolumeRepeat(repeatKeyCode);
+                        Message nextMsg = mHandler.obtainMessage(MSG_VOLUME_KEY_REPEAT, repeatKeyCode, 0);
+                        nextMsg.setAsynchronous(true);
+                        mHandler.sendMessageDelayed(nextMsg, ViewConfiguration.getKeyRepeatDelay());
+                    }
+                    break;
+                }
             }
         }
     }
@@ -1041,7 +1116,19 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     LineageSettings.System.KEY_APP_SWITCH_LONG_PRESS_ACTION), false, this,
                     UserHandle.USER_ALL);
             resolver.registerContentObserver(LineageSettings.System.getUriFor(
+                    LineageSettings.System.KEY_APP_SWITCH_DOUBLE_TAP_ACTION), false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(LineageSettings.System.getUriFor(
+                    LineageSettings.System.KEY_CORNER_LONG_SWIPE_ACTION), false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(LineageSettings.System.getUriFor(
                     LineageSettings.System.KEY_EDGE_LONG_SWIPE_ACTION), false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(LineageSettings.System.getUriFor(
+                    LineageSettings.System.KEY_THREE_FINGERS_SWIPE_ACTION), false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(LineageSettings.System.getUriFor(
+                    LineageSettings.System.KEY_QUICK_TAP_ACTION), false, this,
                     UserHandle.USER_ALL);
             resolver.registerContentObserver(LineageSettings.System.getUriFor(
                     LineageSettings.System.CAMERA_WAKE_SCREEN), false, this,
@@ -1066,6 +1153,24 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     UserHandle.USER_ALL);
             resolver.registerContentObserver(LineageSettings.System.getUriFor(
                     LineageSettings.System.VOLUME_ANSWER_CALL), false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(Settings.System.getUriFor(
+                    Settings.System.LOCKSCREEN_ENABLE_POWER_MENU), true, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(Settings.System.getUriFor(
+                    Settings.System.HARDWARE_KEYS_DISABLE), false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(Settings.System.getUriFor(
+                    Settings.System.SWAP_CAPACITIVE_KEYS), false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(Settings.System.getUriFor(
+                    Settings.System.ANBI_ENABLED), false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(Settings.System.getUriFor(
+                    Settings.System.DOZE_TRIGGER_DOUBLETAP), false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(LineageSettings.System.getUriFor(
+                    LineageSettings.System.KEY_SHAKE_GESTURE_ACTION), false, this,
                     UserHandle.USER_ALL);
             updateSettings();
         }
@@ -1723,6 +1828,12 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 msg.setAsynchronous(true);
                 msg.sendToTarget();
                 break;
+            case LONG_PRESS_POWER_HIDE_POCKET_LOCK:
+                mPowerKeyHandled = true;
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, "Power - Long-Press - Hide Pocket Lock");
+                hidePocketLock(true);
+                mPocketManager.setListeningExternal(false);
+                break;
         }
     }
 
@@ -1750,12 +1861,13 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD);
 
             performLongPressHapticFeedback(mBackLongPressAction, "Back - Long Press");
-            performKeyAction(mBackLongPressAction, event);
+            performKeyAction(mBackLongPressAction, event,
+                    LineageSettings.System.KEY_BACK_LONG_PRESS_ACTION);
         }
     }
 
-    private void appSwitchPress() {
-        if (canPerformKeyAction(mAppSwitchPressAction)) {
+    private void appSwitchPress(int count) {
+        if (count == 1 && canPerformKeyAction(mAppSwitchPressAction)) {
             if (mAppSwitchPressAction != Action.APP_SWITCH) {
                 cancelPreloadRecentApps();
             }
@@ -1764,7 +1876,19 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     KeyEvent.KEYCODE_APP_SWITCH, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
                     KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD);
 
-            performKeyAction(mAppSwitchPressAction, event);
+            performKeyAction(mAppSwitchPressAction, event,
+                    LineageSettings.System.KEY_APP_SWITCH_ACTION);
+        } else if (count == 2 && canPerformKeyAction(mAppSwitchDoubleTapAction)) {
+            if (mAppSwitchDoubleTapAction != Action.APP_SWITCH) {
+                cancelPreloadRecentApps();
+            }
+            long now = SystemClock.uptimeMillis();
+            KeyEvent event = new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                    KeyEvent.KEYCODE_APP_SWITCH, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                    KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD);
+
+            performKeyAction(mAppSwitchDoubleTapAction, event,
+                    LineageSettings.System.KEY_APP_SWITCH_DOUBLE_TAP_ACTION);
         }
     }
 
@@ -1780,7 +1904,8 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD);
 
             performLongPressHapticFeedback(mAppSwitchLongPressAction, "Recents - Long Press");
-            performKeyAction(mAppSwitchLongPressAction, event);
+            performKeyAction(mAppSwitchLongPressAction, event,
+                    LineageSettings.System.KEY_APP_SWITCH_LONG_PRESS_ACTION);
         }
     }
 
@@ -1795,6 +1920,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD);
 
             performKeyAction(mAssistPressAction, event,
+                    LineageSettings.System.KEY_ASSIST_ACTION,
                     AssistUtils.INVOCATION_TYPE_ASSIST_BUTTON);
         }
     }
@@ -1812,6 +1938,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
 
             performLongPressHapticFeedback(mAssistLongPressAction, "Assist - Long Press");
             performKeyAction(mAssistLongPressAction, event,
+                    LineageSettings.System.KEY_ASSIST_LONG_PRESS_ACTION,
                     AssistUtils.INVOCATION_TYPE_ASSIST_BUTTON);
         }
     }
@@ -1865,6 +1992,10 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         }
         if (mTorchLongPressPowerEnabled && (!isScreenOn() || isDozeMode() || mTorchEnabled)) {
             return LONG_PRESS_POWER_TORCH;
+        }
+
+        if (mPocketLockShowing) {
+            return LONG_PRESS_POWER_HIDE_POCKET_LOCK;
         }
 
         // If the config indicates the assistant behavior but the device isn't yet provisioned, show
@@ -2111,10 +2242,14 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     }
 
     void showGlobalActionsInternal() {
+        final boolean keyguardShowing = isKeyguardLocked();
+        if (keyguardShowing && isKeyguardSecure(mCurrentUserId) &&
+                !mGlobalActionsOnLockEnable) {
+            return;
+        }
         if (mGlobalActions == null) {
             mGlobalActions = mGlobalActionsFactory.get();
         }
-        final boolean keyguardShowing = isKeyguardShowingAndNotOccluded();
         mGlobalActions.showDialog(keyguardShowing, isDeviceProvisioned());
         // since it took two seconds of long press to bring this up,
         // poke the wake lock so they have some time to see the dialog.
@@ -2303,23 +2438,29 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 return false;
             case PLAY_PAUSE_MUSIC:
             case CYCLE_RINGER_MODE:
+            case SILENCE_CALL:
+            case SLEEP:
                 return true;
             case LAUNCH_CAMERA:
-            case SLEEP:
             case SCREENSHOT:
             case PARTIAL_SCREENSHOT:
+            case POWER_MENU:
                 return isScreenOn();
+            case CONTEXTUAL_SEARCH:
+            case LAUNCH_APP:
+                return isScreenOn() && !keyguardOn();
             default:
                 return !keyguardOn();
         }
     }
 
-    private void performKeyAction(Action action, KeyEvent event) {
+    private void performKeyAction(Action action, KeyEvent event, String actionSetting) {
         // By default, pass INVOCATION_TYPE_UNKNOWN to launch assistant.
-        performKeyAction(action, event, AssistUtils.INVOCATION_TYPE_UNKNOWN);
+        performKeyAction(action, event, actionSetting, AssistUtils.INVOCATION_TYPE_UNKNOWN);
     }
 
-    private void performKeyAction(Action action, KeyEvent event, int assistInvocationType) {
+    private void performKeyAction(Action action, KeyEvent event, String actionSetting,
+            int assistInvocationType) {
         switch (action) {
             case NOTHING:
                 break;
@@ -2345,7 +2486,12 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 launchCameraAction();
                 break;
             case SLEEP:
-                mPowerManager.goToSleep(SystemClock.uptimeMillis());
+                if (mPowerManager.isInteractive()) {
+                    mPowerManager.goToSleep(SystemClock.uptimeMillis());
+                } else {
+                    mPowerManager.wakeUp(SystemClock.uptimeMillis(),
+                            PowerManager.WAKE_REASON_GESTURE, "android.policy:KEY_ACTION");
+                }
                 break;
             case LAST_APP:
                 ActionUtils.switchToLastApp(mContext, mCurrentUserId);
@@ -2373,8 +2519,162 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             case CYCLE_RINGER_MODE:
                 cycleRingerMode();
                 break;
+            case TORCH:
+                toggleTorch();
+                break;
+            case VOLUME_PANEL:
+                toggleVolumePanel();
+                break;
+            case CLEAR_ALL_NOTIFICATIONS:
+                clearAllNotifications();
+                break;
+            case NOTIFICATIONS:
+                toggleNotificationPanel();
+                break;
+            case QS_PANEL:
+                toggleQsPanel();
+                break;
+            case POWER_MENU:
+                showGlobalActions();
+                break;
+            case CONTEXTUAL_SEARCH:
+                startContextualSearch();
+                break;
+            case SILENCE_CALL:
+                silenceIncomingCall();
+                break;
+            case LAUNCH_APP:
+                launchAppForKeyAction(actionSetting);
+                break;
             default:
                 break;
+        }
+    }
+
+    private void startContextualSearch() {
+        final ContextualSearchManager csm =
+                mContext.getSystemService(ContextualSearchManager.class);
+        if (csm == null) {
+            Slog.w(TAG, "Contextual search is not available");
+            return;
+        }
+        try {
+            csm.startContextualSearch(ContextualSearchManager.ENTRYPOINT_SYSTEM_ACTION);
+        } catch (Exception e) {
+            Slog.w(TAG, "Failed to start contextual search", e);
+        }
+    }
+
+    private final BroadcastReceiver mQuickTapReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (lineageos.content.Intent.ACTION_QUICK_TAP.equals(intent.getAction())) {
+                performQuickTapAction(intent.getIntExtra(
+                        lineageos.content.Intent.EXTRA_QUICK_TAP_HAPTIC_EFFECT, -1));
+            }
+        }
+    };
+
+    private void performQuickTapAction(int hapticEffect) {
+        final Action action = mQuickTapAction;
+        if (action == Action.NOTHING) {
+            return;
+        }
+        if (canQuickTapRunWithScreenOff(action)) {
+            if (!isScreenOn() && doesQuickTapWakeForAction(action)) {
+                mPowerManager.wakeUp(SystemClock.uptimeMillis(),
+                        PowerManager.WAKE_REASON_GESTURE, "android.policy:QUICK_TAP");
+            }
+        } else if (!isScreenOn() || !canPerformKeyAction(action)) {
+            return;
+        }
+
+        final long now = SystemClock.uptimeMillis();
+        final KeyEvent event = new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                KeyEvent.KEYCODE_SYSRQ, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_UNKNOWN);
+        performKeyAction(action, event, LineageSettings.System.KEY_QUICK_TAP_ACTION);
+        performQuickTapHapticFeedback(action, hapticEffect);
+    }
+
+    private void performQuickTapHapticFeedback(Action action, int hapticEffect) {
+        // Cycling the ringer mode plays its own haptic.
+        if (action == Action.CYCLE_RINGER_MODE) {
+            return;
+        }
+        switch (hapticEffect) {
+            case VibrationEffect.EFFECT_TICK:
+            case VibrationEffect.EFFECT_DOUBLE_CLICK:
+            case VibrationEffect.EFFECT_HEAVY_CLICK:
+                mVibrator.vibrate(VibrationEffect.get(hapticEffect),
+                        VibrationAttributes.createForUsage(
+                                VibrationAttributes.USAGE_HARDWARE_FEEDBACK));
+                break;
+            default:
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, "Quick Tap");
+                break;
+        }
+    }
+
+    private void launchAppForKeyAction(String actionSetting) {
+        if (actionSetting == null) {
+            return;
+        }
+        final ContentResolver resolver = mContext.getContentResolver();
+        final String app = LineageSettings.System.getStringForUser(resolver,
+                getLaunchAppSetting(actionSetting), mCurrentUserId);
+        final ComponentName component =
+                TextUtils.isEmpty(app) ? null : ComponentName.unflattenFromString(app);
+        if (component == null) {
+            Slog.w(TAG, "No app to open set for " + actionSetting);
+            return;
+        }
+        final String shortcutId = LineageSettings.System.getStringForUser(resolver,
+                getLaunchShortcutSetting(actionSetting), mCurrentUserId);
+
+        final ActivityOptions options = ActivityOptions.makeBasic();
+        options.setDisallowEnterPictureInPictureWhileLaunching(true);
+        options.setRotationAnimationHint(WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT);
+        options.setPendingIntentBackgroundActivityStartMode(
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS);
+
+        final long token = Binder.clearCallingIdentity();
+        try {
+            if (!TextUtils.isEmpty(shortcutId)) {
+                final LauncherAppsServiceInternal launcherApps =
+                        LocalServices.getService(LauncherAppsServiceInternal.class);
+                try {
+                    if (launcherApps != null && launcherApps.startShortcut(Process.myUid(),
+                            Process.myPid(), mContext.getOpPackageName(),
+                            component.getPackageName(), null /* featureId */, shortcutId,
+                            null /* sourceBounds */, options.toBundle(), mCurrentUserId)) {
+                        return;
+                    }
+                } catch (Exception e) {
+                    Slog.w(TAG, "Failed to start shortcut " + shortcutId, e);
+                }
+                Slog.w(TAG, "Shortcut " + shortcutId + " of " + component.getPackageName()
+                        + " is not available, opening the app instead");
+            }
+
+            final Intent intent = new Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setComponent(component)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            mContext.startActivityAsUser(intent, options.toBundle(),
+                    UserHandle.of(mCurrentUserId));
+        } catch (Exception e) {
+            Slog.w(TAG, "Failed to open " + component.flattenToShortString(), e);
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    private void silenceIncomingCall() {
+        final TelecomManager telecomManager = getTelecommService();
+        if (telecomManager != null && telecomManager.isRinging()) {
+            telecomManager.silenceRinger();
         }
     }
 
@@ -2511,7 +2811,8 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 if (mPendingHomeKeyEvent != null) {
                     mPendingHomeKeyEvent = null;
                     mHandler.removeCallbacks(mHomeDoubleTapTimeoutRunnable);
-                    performKeyAction(mHomeDoubleTapAction, event);
+                    performKeyAction(mHomeDoubleTapAction, event,
+                            LineageSettings.System.KEY_HOME_DOUBLE_TAP_ACTION);
                     mHomeConsumed = true;
                 } else if (mDisplayId == DEFAULT_DISPLAY
                         && (mHomeLongPressAction == Action.APP_SWITCH
@@ -2528,6 +2829,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     // If long press home will launch assistant,
                     // it should pass this right invocation type.
                     performKeyAction(mHomeLongPressAction, event,
+                            LineageSettings.System.KEY_HOME_LONG_PRESS_ACTION,
                             AssistUtils.INVOCATION_TYPE_HOME_BUTTON_LONG_PRESS);
                     mHomeConsumed = true;
                 }
@@ -2645,10 +2947,17 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         mGlobalActionsFactory = injector.getGlobalActionsFactory();
         mLockPatternUtils = injector.getLockPatternUtils();
         mLogger = new MetricsLogger();
+        mLineageHardware = LineageHardwareManager.getInstance(mContext);
+
+        mANBIHandler = new ANBIHandler(mContext);
 
         Resources res = mContext.getResources();
         mWakeOnDpadKeyPress =
                 res.getBoolean(com.android.internal.R.bool.config_wakeOnDpadKeyPress);
+
+        // Double-tap-to-doze
+        mNativeDoubleTapToDozeAvailable = !TextUtils.isEmpty(
+                mContext.getResources().getString(R.string.config_dozeDoubleTapSensorType));
 
         // Init display burn-in protection
         boolean burnInProtectionEnabled = mContext.getResources().getBoolean(
@@ -2689,7 +2998,6 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         mScreenshotHelper = new ScreenshotHelper(mContext);
         mWakeGestureListener = new MyWakeGestureListener(mContext, mHandler);
         mSettingsObserver = new SettingsObserver(mHandler);
-        mSettingsObserver.observe();
 
         // Lineage additions
         mAlarmManager = mContext.getSystemService(AlarmManager.class);
@@ -3063,7 +3371,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
 
         @Override
         public int getMaxMultiPressCount() {
-            return 1;
+            return mAppSwitchDoubleTapAction != Action.NOTHING ? 2 : 1;
         }
 
         @Override
@@ -3073,7 +3381,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             }
             switch (event.getType()) {
                 case SINGLE_KEY_GESTURE_TYPE_PRESS:
-                    appSwitchPress();
+                    appSwitchPress(event.getPressCount());
                     break;
                 case SINGLE_KEY_GESTURE_TYPE_LONG_PRESS:
                     appSwitchLongPress();
@@ -3345,9 +3653,12 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     private void updateKeyAssignments() {
         int activeHardwareKeys = mDeviceHardwareKeys;
 
+        if (mHardwareKeysDisable) {
+            activeHardwareKeys = 0;
+        }
+
         final boolean hasMenu = (activeHardwareKeys & KEY_MASK_MENU) != 0;
         final boolean hasAssist = (activeHardwareKeys & KEY_MASK_ASSIST) != 0;
-        final boolean hasAppSwitch = (activeHardwareKeys & KEY_MASK_APP_SWITCH) != 0;
 
         final ContentResolver resolver = mContext.getContentResolver();
         final Resources res = mContext.getResources();
@@ -3372,6 +3683,8 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         mAppSwitchPressAction = Action.APP_SWITCH;
         mAppSwitchLongPressAction = Action.fromIntSafe(res.getInteger(
                 org.lineageos.platform.internal.R.integer.config_longPressOnAppSwitchBehavior));
+        mAppSwitchDoubleTapAction = Action.LAST_APP;
+        mCornerLongSwipeAction = Action.SEARCH;
         mEdgeLongSwipeAction = Action.NOTHING;
 
         mBackLongPressAction = Action.fromSettings(resolver,
@@ -3401,18 +3714,40 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     LineageSettings.System.KEY_ASSIST_LONG_PRESS_ACTION,
                     mAssistLongPressAction);
         }
-        if (hasAppSwitch) {
-            mAppSwitchPressAction = Action.fromSettings(resolver,
-                    LineageSettings.System.KEY_APP_SWITCH_ACTION,
-                    mAppSwitchPressAction);
-        }
+        mAppSwitchPressAction = Action.fromSettings(resolver,
+                LineageSettings.System.KEY_APP_SWITCH_ACTION,
+                mAppSwitchPressAction);
         mAppSwitchLongPressAction = Action.fromSettings(resolver,
                 LineageSettings.System.KEY_APP_SWITCH_LONG_PRESS_ACTION,
                 mAppSwitchLongPressAction);
+        mAppSwitchDoubleTapAction = Action.fromSettings(resolver,
+                LineageSettings.System.KEY_APP_SWITCH_DOUBLE_TAP_ACTION,
+                mAppSwitchDoubleTapAction);
+
+        mCornerLongSwipeAction = Action.fromSettings(resolver,
+                LineageSettings.System.KEY_CORNER_LONG_SWIPE_ACTION,
+                mCornerLongSwipeAction);
 
         mEdgeLongSwipeAction = Action.fromSettings(resolver,
                 LineageSettings.System.KEY_EDGE_LONG_SWIPE_ACTION,
                 mEdgeLongSwipeAction);
+
+        Action threeFingersSwipeAction = Action.fromSettings(resolver,
+                LineageSettings.System.KEY_THREE_FINGERS_SWIPE_ACTION,
+                Action.NOTHING);
+
+        if (mThreeFingersSwipe != null) {
+            mThreeFingersSwipeAction = threeFingersSwipeAction;
+            mThreeFingersSwipeHasAction = threeFingersSwipeAction != Action.NOTHING;
+        }
+
+        mQuickTapAction = Action.fromSettings(resolver,
+                LineageSettings.System.KEY_QUICK_TAP_ACTION,
+                QUICK_TAP_DEFAULT_ACTION);
+
+        mShakeGestureAction = Action.fromSettings(resolver,
+                LineageSettings.System.KEY_SHAKE_GESTURE_ACTION,
+                Action.NOTHING);
 
         mShortPressOnWindowBehavior = SHORT_PRESS_WINDOW_NOTHING;
         if (mPackageManager.hasSystemFeature(FEATURE_PICTURE_IN_PICTURE)) {
@@ -3437,6 +3772,13 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         final boolean kidsModeEnabled;
         int mDeviceHardwareWakeKeys = mContext.getResources().getInteger(
                 org.lineageos.platform.internal.R.integer.config_deviceHardwareWakeKeys);
+
+        // Double-tap-to-doze
+        mDoubleTapToWake = Settings.Secure.getInt(resolver,
+                Settings.Secure.DOUBLE_TAP_TO_WAKE, 0) == 1;
+        mDoubleTapToDoze = Settings.System.getInt(resolver,
+                Settings.System.DOZE_TRIGGER_DOUBLETAP, 0) == 1;
+
         synchronized (mLock) {
             mEndcallBehavior = Settings.System.getIntForUser(resolver,
                     Settings.System.END_BUTTON_BEHAVIOR,
@@ -3515,6 +3857,24 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 updateWakeGestureListenerLp();
             }
 
+            if (mLineageHardware != null && mLineageHardware.isSupported(LineageHardwareManager.FEATURE_KEY_DISABLE)) {
+                mHardwareKeysDisable = Settings.System.getIntForUser(resolver,
+                        Settings.System.HARDWARE_KEYS_DISABLE, 0,
+                        UserHandle.USER_CURRENT) == 1;
+                mLineageHardware.set(LineageHardwareManager.FEATURE_KEY_DISABLE, mHardwareKeysDisable);
+            }
+
+            if (mLineageHardware != null && mLineageHardware.isSupported(LineageHardwareManager.FEATURE_KEY_SWAP)) {
+                mSwapCapacitiveKeys = Settings.System.getIntForUser(resolver,
+                        Settings.System.SWAP_CAPACITIVE_KEYS, 0,
+                        UserHandle.USER_CURRENT) == 1;
+                mLineageHardware.set(LineageHardwareManager.FEATURE_KEY_SWAP, mSwapCapacitiveKeys);
+            }
+
+            boolean ANBIEnabled = Settings.System.getIntForUser(resolver,
+                    Settings.System.ANBI_ENABLED, 0, UserHandle.USER_CURRENT) == 1;
+            mANBIEnabled = ANBIEnabled;
+
             updateKeyAssignments();
 
             // use screen off timeout setting as the timeout for the lockscreen
@@ -3588,6 +3948,9 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             mStylusButtonsEnabled = Settings.Secure.getIntForUser(resolver,
                     Secure.STYLUS_BUTTONS_ENABLED, 1, UserHandle.USER_CURRENT) == 1;
             mInputManagerInternal.setStylusButtonMotionEventsEnabled(mStylusButtonsEnabled);
+            mGlobalActionsOnLockEnable = Settings.System.getIntForUser(resolver,
+                    Settings.System.LOCKSCREEN_ENABLE_POWER_MENU, 1,
+                    UserHandle.USER_CURRENT) != 0;
 
             kidsModeEnabled = Settings.Secure.getIntForUser(resolver,
                     Settings.Secure.NAV_BAR_KIDS_MODE, 0, UserHandle.USER_CURRENT) == 1;
@@ -3596,11 +3959,37 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 updateKidsModeSettings = true;
             }
         }
+        updatePointerEventListeners();
         if (updateKidsModeSettings) {
             updateKidsModeSettings(kidsModeEnabled);
         }
         if (updateRotation) {
             updateRotation(true);
+        }
+    }
+
+    private void updatePointerEventListeners() {
+        if (Thread.holdsLock(mLock)) {
+            Slog.wtf(TAG, "updatePointerEventListeners called with mLock held");
+        }
+        synchronized (mPointerListenerLock) {
+            if (mANBIHandler != null) {
+                final boolean anbiEnabled = mANBIEnabled;
+                if (anbiEnabled != mANBIRegistered) {
+                    if (anbiEnabled) {
+                        mWindowManagerFuncs.registerPointerEventListener(
+                                mANBIHandler, DEFAULT_DISPLAY);
+                    } else {
+                        mWindowManagerFuncs.unregisterPointerEventListener(
+                                mANBIHandler, DEFAULT_DISPLAY);
+                    }
+                    mANBIRegistered = anbiEnabled;
+                }
+            }
+
+            if (mThreeFingersSwipe != null) {
+                mThreeFingersSwipe.setEnabled(mThreeFingersSwipeHasAction);
+            }
         }
     }
 
@@ -3989,7 +4378,8 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                             }
                             performLongPressHapticFeedback(mMenuLongPressAction,
                                     "Menu - Long Press");
-                            performKeyAction(mMenuLongPressAction, event);
+                            performKeyAction(mMenuLongPressAction, event,
+                                    LineageSettings.System.KEY_MENU_LONG_PRESS_ACTION);
                             mMenuPressed = false;
                             return true;
                         }
@@ -4002,7 +4392,8 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     }
                     mMenuPressed = false;
                     if (!canceled) {
-                        performKeyAction(mMenuPressAction, event);
+                        performKeyAction(mMenuPressAction, event,
+                                LineageSettings.System.KEY_MENU_ACTION);
                     }
                 }
 
@@ -5041,6 +5432,11 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         final boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
         boolean isWakeKey = (policyFlags & WindowManagerPolicy.FLAG_WAKE) != 0
                 || event.isWakeKey();
+
+        if (down && mRepeatingVolumeKeyCode != KeyEvent.KEYCODE_UNKNOWN && keyCode != mRepeatingVolumeKeyCode) {
+            mRepeatingVolumeKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+            mHandler.removeMessages(MSG_VOLUME_KEY_REPEAT);
+        }
         boolean isKeyGestureTriggered = (policyFlags & FLAG_KEY_GESTURE_TRIGGERED) != 0;
 
         // There are key events that perform the operation as the current user,
@@ -5076,10 +5472,41 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         }
 
         final boolean interactive = (policyFlags & FLAG_INTERACTIVE) != 0;
+
+        // Pre-basic policy based on interactive and pocket lock state.
+        if (mIsDeviceInPocket && (!interactive || mPocketLockShowing)) {
+            if (keyCode != KeyEvent.KEYCODE_POWER &&
+                keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
+                keyCode != KeyEvent.KEYCODE_VOLUME_DOWN &&
+                keyCode != KeyEvent.KEYCODE_MEDIA_PLAY &&
+                keyCode != KeyEvent.KEYCODE_MEDIA_PAUSE &&
+                keyCode != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE &&
+                keyCode != KeyEvent.KEYCODE_HEADSETHOOK &&
+                keyCode != KeyEvent.KEYCODE_MEDIA_STOP &&
+                keyCode != KeyEvent.KEYCODE_MEDIA_NEXT &&
+                keyCode != KeyEvent.KEYCODE_MEDIA_PREVIOUS &&
+                keyCode != KeyEvent.KEYCODE_VOLUME_MUTE) {
+                return 0;
+            }
+        }
+
         final boolean canceled = event.isCanceled();
         final int displayId = event.getDisplayId();
         final boolean isInjected = (policyFlags & WindowManagerPolicy.FLAG_INJECTED) != 0;
         final boolean longPress = (event.getFlags() & KeyEvent.FLAG_LONG_PRESS) != 0;
+
+        if (mANBIEnabled && mANBIHandler != null && mANBIHandler.isScreenTouched()) {
+            final boolean navBarKey = event.getSource() == InputDevice.SOURCE_NAVIGATION_BAR;
+            final boolean appSwitchKey = keyCode == KeyEvent.KEYCODE_APP_SWITCH;
+            final boolean homeKey = keyCode == KeyEvent.KEYCODE_HOME;
+            final boolean menuKey = keyCode == KeyEvent.KEYCODE_MENU;
+            final boolean backKey = keyCode == KeyEvent.KEYCODE_BACK;
+            final boolean assistKey = keyCode == KeyEvent.KEYCODE_ASSIST;
+
+            if (!navBarKey && (appSwitchKey || homeKey || menuKey || backKey || assistKey)) {
+                return 0;
+            }
+        }
 
         // If screen is off then we treat the case where the keyguard is open but hidden
         // the same as if it were open and in front.
@@ -5202,7 +5629,8 @@ public class PhoneWindowManager implements WindowManagerPolicy {
 
                 if (mLongSwipeDown && isLongSwipe && !down) {
                     // Trigger long swipe action
-                    performKeyAction(mEdgeLongSwipeAction, event);
+                    performKeyAction(mEdgeLongSwipeAction, event,
+                            LineageSettings.System.KEY_EDGE_LONG_SWIPE_ACTION);
                     // Reset long swipe state
                     mLongSwipeDown = false;
                     // Don't pass back press to app
@@ -5237,7 +5665,8 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 if (!keyguardOn()) {
                     if (down) {
                         if (mAppSwitchPressAction == Action.APP_SWITCH
-                                || mAppSwitchLongPressAction == Action.APP_SWITCH) {
+                                || mAppSwitchLongPressAction == Action.APP_SWITCH
+                                || mAppSwitchDoubleTapAction == Action.APP_SWITCH) {
                             preloadRecentApps();
                         }
                     }
@@ -5326,6 +5755,28 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                         break;
                     }
 
+                    if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                        if (down) {
+                            if (event.getRepeatCount() == 0) {
+                                boolean musicControlsEnabled = LineageSettings.System.getIntForUser(
+                                        mContext.getContentResolver(), LineageSettings.System.VOLBTN_MUSIC_CONTROLS,
+                                        0, UserHandle.USER_CURRENT) == 1;
+                                if (!musicControlsEnabled) {
+                                    mRepeatingVolumeKeyCode = keyCode;
+                                    mHandler.removeMessages(MSG_VOLUME_KEY_REPEAT);
+                                    Message msg = mHandler.obtainMessage(MSG_VOLUME_KEY_REPEAT, keyCode, 0);
+                                    msg.setAsynchronous(true);
+                                    mHandler.sendMessageDelayed(msg, ViewConfiguration.getKeyRepeatTimeout());
+                                }
+                            }
+                        } else {
+                            if (keyCode == mRepeatingVolumeKeyCode) {
+                                mRepeatingVolumeKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+                                mHandler.removeMessages(MSG_VOLUME_KEY_REPEAT);
+                            }
+                        }
+                    }
+
                     // If we aren't passing to the user and no one else
                     // handled it send it to the session manager to
                     // figure out.
@@ -5336,6 +5787,24 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             }
 
             case KeyEvent.KEYCODE_HOME:
+                boolean isLongSwipe = (event.getFlags() & KeyEvent.FLAG_LONG_SWIPE) != 0;
+                if (mLongSwipeDown && isLongSwipe && !down) {
+                    // Trigger long swipe action
+                    performKeyAction(mCornerLongSwipeAction, event,
+                            LineageSettings.System.KEY_CORNER_LONG_SWIPE_ACTION);
+                    // Reset long swipe state
+                    mLongSwipeDown = false;
+                    // Don't pass back press to app
+                    result &= ~ACTION_PASS_TO_USER;
+                    break;
+                }
+                mLongSwipeDown = isLongSwipe && down;
+                if (mLongSwipeDown) {
+                    // Don't pass back press to app
+                    result &= ~ACTION_PASS_TO_USER;
+                    break;
+                }
+
                 if (down && !interactive) {
                     isWakeKey = mWakeOnHomeKeyPress;
                     if (!isWakeKey) {
@@ -5385,6 +5854,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                         }
                         isWakeKey = true;
                         startActivityAsUser(intent, UserHandle.CURRENT_OR_SELF);
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, "Camera key - Launch Camera");
                     }
                 }
                 break;
@@ -5502,7 +5972,15 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 notifyKeyGestureCompletedOnActionUp(event,
                         KeyGestureEvent.KEY_GESTURE_TYPE_WAKEUP);
                 result &= ~ACTION_PASS_TO_USER;
-                isWakeKey = true;
+                // Double-tap-to-doze
+                if (mDoubleTapToWake && mDoubleTapToDoze && !mNativeDoubleTapToDozeAvailable) {
+                    isWakeKey = false;
+                    if (!down) {
+                        mContext.sendBroadcast(new Intent("com.android.systemui.doze.pulse"));
+                    }
+                } else {
+                    isWakeKey = true;
+                }
                 break;
             }
 
@@ -5953,6 +6431,15 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         return RoSystemProperties.CEC_AUDIO_DEVICE_FORWARD_VOLUME_KEYS_SYSTEM_AUDIO_MODE_OFF;
     }
 
+    private void dispatchVolumeRepeat(int keyCode) {
+        long now = SystemClock.uptimeMillis();
+        KeyEvent event = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0,
+                0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD);
+        MediaSessionLegacyHelper.getHelper(mContext).sendVolumeKeyEvent(
+                event, AudioManager.USE_DEFAULT_STREAM_TYPE, true);
+    }
+
     void dispatchMediaKeyWithWakeLock(KeyEvent event) {
         if (DEBUG_INPUT) {
             Slog.d(TAG, "dispatchMediaKeyWithWakeLock: " + event);
@@ -6172,6 +6659,11 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             int displayGroupId,
             @PowerManager.GoToSleepReason int pmSleepReason,
             boolean anyDefaultOrAdjacentGroupInteractive) {
+        if (mRepeatingVolumeKeyCode != KeyEvent.KEYCODE_UNKNOWN) {
+            mRepeatingVolumeKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+            mHandler.removeMessages(MSG_VOLUME_KEY_REPEAT);
+        }
+        
         if (!isReadyToSignalSleep(displayGroupId, anyDefaultOrAdjacentGroupInteractive)) {
             return;
         }
@@ -6188,6 +6680,10 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         setPendingSleepingGroup(displayGroupId);
 
         mKeyguardDelegate.onStartedGoingToSleep(pmSleepReason);
+
+        if (mPocketManager != null) {
+            mPocketManager.onInteractiveChanged(false);
+        }
     }
 
     // Called on the PowerManager's Notifier thread.
@@ -6243,6 +6739,11 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                             pmWakeReason)) + ")");
         }
 
+        if (mRepeatingVolumeKeyCode != KeyEvent.KEYCODE_UNKNOWN) {
+            mRepeatingVolumeKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+            mHandler.removeMessages(MSG_VOLUME_KEY_REPEAT);
+        }
+
         if (!isReadyToSignalWakeup(displayGroupId, anyDefaultOrAdjacentGroupInteractive)) {
             return;
         }
@@ -6269,6 +6770,10 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         mKeyguardDelegate.onStartedWakingUp(pmWakeReason, mPowerButtonLaunchGestureTriggered);
 
         mPowerButtonLaunchGestureTriggered = false;
+
+        if (mPocketManager != null) {
+            mPocketManager.onInteractiveChanged(true);
+        }
     }
 
     // Called on the PowerManager's Notifier thread.
@@ -6287,6 +6792,9 @@ public class PhoneWindowManager implements WindowManagerPolicy {
 
         setPendingWakingUpGroup(Display.INVALID_DISPLAY_GROUP);
         mKeyguardDelegate.onFinishedWakingUp();
+        if (mThreeFingersSwipe != null && mThreeFingersSwipeHasAction) {
+            mThreeFingersSwipe.refresh();
+        }
         if (mDisplayFoldController != null) {
             mDisplayFoldController.finishedWakingUp();
         }
@@ -6564,6 +7072,72 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         }
     }
 
+    /**
+     * Perform operations if needed on pocket mode state changed.
+     * @see com.android.server.pocket.PocketService
+     * @see PocketLock
+     * @see this.mPocketCallback;
+     * @author Carlo Savignano
+     */
+    private void handleDevicePocketStateChanged() {
+        final boolean interactive = mPowerManager.isInteractive();
+        if (mIsDeviceInPocket) {
+            showPocketLock(interactive);
+        } else {
+            hidePocketLock(interactive);
+        }
+    }
+
+    /**
+     * Check if we can show pocket lock once requested.
+     * @see com.android.server.pocket.PocketService
+     * @see PocketLock
+     * @see this.mPocketCallback;
+     * @author Carlo Savignano
+     */
+    private void showPocketLock(boolean animate) {
+        if (!mSystemReady || !mSystemBooted || !mKeyguardDrawnOnce
+                || mPocketLock == null || mPocketLockShowing) {
+            return;
+        }
+
+        if (mPowerManager.isInteractive() && !isKeyguardShowingAndNotOccluded()){
+            return;
+        }
+
+        if (DEBUG) {
+            Log.d(TAG, "showPocketLock, animate=" + animate);
+        }
+
+        mPocketLock.show(animate);
+        mPocketLockShowing = true;
+
+        mPocketManager.setPocketLockVisible(true);
+    }
+
+    /**
+     * Check if we can hide pocket lock once requested.
+     * @see com.android.server.pocket.PocketService
+     * @see PocketLock
+     * @see this.mPocketCallback;
+     * @author Carlo Savignano
+     */
+    private void hidePocketLock(boolean animate) {
+        if (!mSystemReady || !mSystemBooted || !mKeyguardDrawnOnce
+                || mPocketLock == null || !mPocketLockShowing) {
+            return;
+        }
+
+        if (DEBUG) {
+            Log.d(TAG, "hidePocketLock, animate=" + animate);
+        }
+
+        mPocketLock.hide(animate);
+        mPocketLockShowing = false;
+
+        mPocketManager.setPocketLockVisible(false);
+    }
+
     private void handleHideBootMessage() {
         synchronized (mLock) {
             if (!mKeyguardDrawnOnce) {
@@ -6719,10 +7293,32 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         // So it is better not to bind keyguard here.
         mKeyguardDelegate.onSystemReady();
 
+        if (mContext.getResources().getBoolean(com.android.internal.R.bool.config_pocketModeSupported)) {
+            mPocketManager = (PocketManager) mContext.getSystemService(Context.POCKET_SERVICE);
+            mPocketManager.addCallback(mPocketCallback);
+            mPocketLock = new PocketLock(mContext);
+        }
+
         mVrManagerInternal = LocalServices.getService(VrManagerInternal.class);
         if (mVrManagerInternal != null) {
             mVrManagerInternal.addPersistentVrModeStateListener(mPersistentVrModeListener);
         }
+        
+        mShakeGestures = ShakeGestureService.getInstance(mContext, new ShakeGestureService.ShakeGesturesCallbacks() {
+            @Override
+            public void onShake() {
+                if (mShakeGestureAction == Action.NOTHING)
+                    return;
+                long now = SystemClock.uptimeMillis();
+                KeyEvent event = new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_SYSRQ, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                        KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_TOUCHSCREEN);
+                performKeyAction(mShakeGestureAction, event,
+                        LineageSettings.System.KEY_SHAKE_GESTURE_ACTION);
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, "Shake Gesture");
+            }
+        });
+        mShakeGestures.onStart();
 
         mDockObserverInternal = LocalServices.getService(DockObserverInternal.class);
         if (mDockObserverInternal != null) {
@@ -6730,6 +7326,34 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             int dockMode = mDockObserverInternal.getActualDockState();
             mDefaultDisplayPolicy.setDockMode(dockMode);
         }
+
+        mThreeFingersSwipe = new ThreeFingersSwipeListener(mContext, new ThreeFingersSwipeListener.Callbacks() {
+            @Override
+            public void onSwipeThreeFingers() {
+                mHandler.post(() -> {
+                    final Action action = mThreeFingersSwipeAction;
+                    if (action == null || action == Action.NOTHING) {
+                        return;
+                    }
+                    long now = SystemClock.uptimeMillis();
+                    KeyEvent event = new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                            KeyEvent.KEYCODE_SYSRQ, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                            KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_TOUCHSCREEN);
+                    performKeyAction(action, event,
+                            LineageSettings.System.KEY_THREE_FINGERS_SWIPE_ACTION);
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
+                            "Three Fingers Swipe");
+                });
+            }
+        });
+
+        // Ensure observe happens in systemReady() since we need
+        // LineageHardwareService to be up and running
+        mSettingsObserver.observe();
+
+        mContext.registerReceiverAsUser(mQuickTapReceiver, UserHandle.ALL,
+                new IntentFilter(lineageos.content.Intent.ACTION_QUICK_TAP), null, mHandler,
+                Context.RECEIVER_EXPORTED);
 
         readCameraLensCoverState();
         updateUiMode();
@@ -7822,5 +8446,32 @@ public class PhoneWindowManager implements WindowManagerPolicy {
 
     private void takeScreenshot(int type, int source) {
         mScreenshotHelper.takeScreenshot(type, source, mHandler, null);
+    }
+
+    private void toggleVolumePanel() {
+        AudioManager am = (AudioManager) mContext.getSystemService(Context.AUDIO_SERVICE);
+        am.adjustVolume(AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI);
+    }
+
+    private void clearAllNotifications() {
+        IStatusBarService statusBarService = getStatusBarService();
+        if (statusBarService != null) {
+            try {
+                statusBarService.onClearAllNotifications(ActivityManager.getCurrentUser());
+            } catch (RemoteException e) {
+                // do nothing.
+            }
+        }
+    }
+
+    private void toggleQsPanel() {
+        IStatusBarService statusBarService = getStatusBarService();
+        if (statusBarService != null) {
+            try {
+                statusBarService.expandSettingsPanel(null);
+            } catch (RemoteException e) {
+                // do nothing.
+            }
+        }
     }
 }

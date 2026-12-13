@@ -30,9 +30,12 @@ import android.os.Trace
 import android.os.Trace.TRACE_TAG_APP
 import android.provider.AlarmClock
 import android.view.DisplayCutout
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.graphics.Color as AndroidColor
+import android.content.res.ColorStateList
 import android.widget.TextView
 import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -42,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.constraintlayout.motion.widget.MotionLayout
 import androidx.core.view.doOnLayout
+import androidx.core.view.isVisible
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.app.animation.Interpolators
 import com.android.app.displaylib.PerDisplayRepository
@@ -85,6 +89,7 @@ import com.android.systemui.statusbar.policy.NextAlarmController
 import com.android.systemui.statusbar.policy.VariableDateView
 import com.android.systemui.statusbar.policy.VariableDateViewController
 import com.android.systemui.util.ViewController
+import com.android.systemui.tuner.TunerService
 import dagger.Lazy
 import java.io.PrintWriter
 import javax.inject.Inject
@@ -119,10 +124,11 @@ constructor(
     private val combinedShadeHeadersConstraintManager: CombinedShadeHeadersConstraintManager,
     private val demoModeController: DemoModeController,
     private val qsBatteryModeController: QsBatteryModeController,
+    private val tunerService: TunerService,
     private val nextAlarmController: NextAlarmController,
     private val activityStarter: ActivityStarter,
     private val statusOverlayHoverListenerFactory: StatusOverlayHoverListenerFactory,
-) : ViewController<View>(header), Dumpable {
+) : ViewController<View>(header), Dumpable, TunerService.Tunable {
 
     private val statusBarContentInsetsProvider
         get() =
@@ -145,6 +151,9 @@ constructor(
 
         @VisibleForTesting internal val DEFAULT_CLOCK_INTENT = Intent(AlarmClock.ACTION_SHOW_ALARMS)
 
+        internal val QS_HEADER_CLOCK_STYLE =
+            "system:" + "qs_header_clock_style"
+
         private fun Int.stateToString() =
             when (this) {
                 QQS_HEADER_CONSTRAINT -> "QQS Header"
@@ -155,6 +164,8 @@ constructor(
     }
 
     var shadeCollapseAction: Runnable? = null
+
+    private var qsClockStyle = 0
 
     private lateinit var iconManager: TintedIconManager
     private lateinit var carrierIconSlots: List<String>
@@ -167,7 +178,6 @@ constructor(
     private val systemIconsHoverContainer: View =
         header.requireViewById(R.id.hover_system_icons_container)
 
-    private var roundedCorners = 0
     private var cutout: DisplayCutout? = null
     private var lastInsets: WindowInsets? = null
     private var nextAlarmIntent: PendingIntent? = null
@@ -333,10 +343,12 @@ constructor(
 
             override fun onThemeChanged() {
                 updateColors()
+                updateQsHeaderClockDateVisibility()
             }
 
             override fun onUiModeChanged() {
                 updateColors()
+                updateQsHeaderClockDateVisibility()
             }
         }
 
@@ -345,6 +357,19 @@ constructor(
             nextAlarmIntent = nextAlarm?.showIntent
         }
 
+    fun updateQsHeaderClockDateVisibility() {
+        val customEnabled = qsClockStyle != 0
+        val textColor = if (customEnabled) AndroidColor.TRANSPARENT else context.getColor(R.color.island_title_color)
+
+        val colorStateList = ColorStateList.valueOf(textColor)
+        clock.setTextColor(colorStateList)
+        date.setTextColor(colorStateList)
+
+        // Hide the default clock/date when a custom header clock is enabled to avoid overlap
+        clock.isVisible = !customEnabled
+        date.isVisible = !customEnabled
+    }
+    
     override fun onInit() {
         variableDateViewControllerFactory.create(date as VariableDateView).init()
 
@@ -375,6 +400,7 @@ constructor(
             shadeCarrierGroupControllerBuilder.setShadeCarrierGroup(mShadeCarrierGroup).build()
 
         privacyIconsController.onParentVisible()
+        updateQsHeaderClockDateVisibility()
     }
 
     private fun getBgColor() =
@@ -428,6 +454,7 @@ constructor(
             v.pivotY = v.height.toFloat() / 2
         }
         clock.setOnClickListener { launchClockActivity() }
+        date.setOnClickListener { launchCalendarActivity() }
 
         dumpManager.registerDumpable(this)
         configurationController.addCallback(configurationControllerListener)
@@ -437,10 +464,12 @@ constructor(
         systemIconsHoverContainer.setOnHoverListener(
             statusOverlayHoverListenerFactory.createListener(systemIconsHoverContainer)
         )
+        tunerService.addTunable(this, QS_HEADER_CLOCK_STYLE)
     }
 
     override fun onViewDetached() {
         clock.setOnClickListener(null)
+        date.setOnClickListener(null)
         privacyIconsController.chipVisibilityListener = null
         dumpManager.unregisterDumpable(this::class.java.simpleName)
         configurationController.removeCallback(configurationControllerListener)
@@ -448,6 +477,19 @@ constructor(
         statusBarIconController.removeIconGroup(iconManager)
         nextAlarmController.removeCallback(nextAlarmCallback)
         systemIconsHoverContainer.setOnHoverListener(null)
+        tunerService.removeTunable(this)
+    }
+
+    override fun onTuningChanged(key: String?, value: String?) {
+        when (key) {
+
+            QS_HEADER_CLOCK_STYLE -> {
+                qsClockStyle = TunerService.parseInteger(value, 0)
+                updateQsHeaderClockDateVisibility()
+            }
+
+            else -> return
+        }
     }
 
     fun disable(state1: Int, state2: Int, animate: Boolean) {
@@ -482,6 +524,14 @@ constructor(
         }
     }
 
+    private fun launchCalendarActivity() {
+        val intent =
+            Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR)
+        if (intent.resolveActivity(context.packageManager) != null) {
+            activityStarter.postStartActivityDismissingKeyguard(intent, 0 /* delay */)
+        }
+    }
+
     private fun loadConstraints() {
         // Use resources.getXml instead of passing the resource id due to bug b/205018300
         header
@@ -496,8 +546,8 @@ constructor(
     }
 
     private fun updateColors() {
-        clock.setTextAppearance(R.style.TextAppearance_QS_Status)
-        date.setTextAppearance(R.style.TextAppearance_QS_Status)
+            clock.setTextAppearance(R.style.TextAppearance_QS_Status)
+            date.setTextAppearance(R.style.TextAppearance_QS_Status)
         mShadeCarrierGroup.updateTextAppearanceAndTint(
             R.style.TextAppearance_QS_Status,
             getFgColor(),
@@ -654,10 +704,10 @@ constructor(
     }
 
     private fun updateResources() {
-        roundedCorners = resources.getDimensionPixelSize(R.dimen.rounded_corner_content_padding)
         val padding = resources.getDimensionPixelSize(R.dimen.qs_panel_padding)
         header.setPadding(padding, header.paddingTop, padding, header.paddingBottom)
         updateQQSPaddings()
+        updateQsHeaderClockDateVisibility()
         qsBatteryModeController.updateResources()
     }
 

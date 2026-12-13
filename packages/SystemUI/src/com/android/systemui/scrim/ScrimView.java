@@ -20,7 +20,9 @@ import static java.lang.Float.isNaN;
 
 import android.annotation.NonNull;
 import android.content.Context;
+import android.content.ContentResolver;
 import android.content.res.Resources;
+import android.database.ContentObserver;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.PorterDuff;
@@ -31,7 +33,11 @@ import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.os.Handler;
 import android.os.Looper;
+import android.os.UserHandle;
+import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.view.MotionEvent;
@@ -74,6 +80,10 @@ public class ScrimView extends View {
     private Looper mExecutorLooper;
     @Nullable
     private Rect mDrawableBounds;
+
+    private boolean mIsNotificationScrim = false;
+    @Nullable
+    private ContentObserver mSettingsObserver;
 
     public ScrimView(Context context) {
         this(context, null);
@@ -301,6 +311,18 @@ public class ScrimView extends View {
                 mViewAlpha = alpha;
 
                 mDrawable.setAlpha((int) (255 * alpha));
+                if (mScrimName != null && mScrimName.equals("notifications_scrim")) {
+                    com.android.systemui.util.ScrimUtils scrimUtils = com.android.systemui.util.ScrimUtils.get(getContext());
+                    float scrimBehindAlphaKeyguard = scrimUtils.getScrimBehindAlphaKeyguard();
+                    float notifAlpha = alpha;
+                    if (notifAlpha < scrimBehindAlphaKeyguard) {
+                        notifAlpha = 0;
+                    }
+                    float subjectAlpha = (notifAlpha > scrimBehindAlphaKeyguard)
+                        ? (1f - notifAlpha) / (1f - scrimBehindAlphaKeyguard)
+                        : 1f;
+                    scrimUtils.setViewAlpha(subjectAlpha);
+                }
             }
         });
     }
@@ -333,6 +355,22 @@ public class ScrimView extends View {
 
     public void setScrimName(String scrimName) {
         mScrimName = scrimName;
+        registerSettingsObserver();
+        updateNotificationScrimState();
+    }
+
+    @Override
+    public void setVisibility(int visibility) {
+        super.setVisibility(mIsNotificationScrim ? View.GONE : visibility);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (mSettingsObserver != null) {
+            getContext().getContentResolver().unregisterContentObserver(mSettingsObserver);
+            mSettingsObserver = null;
+        }
     }
 
     @Override
@@ -385,6 +423,10 @@ public class ScrimView extends View {
      * Blur the view with the specific blur radius or clear any blurs if the radius is 0
      */
     public void setBlurRadius(float blurRadius) {
+        if (mIsNotificationScrim) {
+            setRenderEffect(null);
+            return;
+        }
         if (blurRadius > 0) {
             debugLog("Apply blur RenderEffect to ScrimView " + mScrimName + " for radius "
                     + blurRadius);
@@ -402,5 +444,40 @@ public class ScrimView extends View {
         if (isDebugLoggable) {
             Log.d(TAG, logMsg);
         }
+    }
+
+    private boolean isSingleQsToneEnabled() {
+        ContentResolver resolver = getContext().getContentResolver();
+        boolean singleQsTone = Settings.System.getIntForUser(resolver,
+            Settings.System.SINGLE_QS_TONE_ENABLED, 0, UserHandle.USER_CURRENT) == 1;
+        boolean splitShade = Settings.System.getIntForUser(resolver,
+        Settings.System.QS_SPLIT_SHADE, 0, UserHandle.USER_CURRENT) == 1
+        && getContext().getResources().getConfiguration().orientation
+        != android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        return singleQsTone || splitShade;
+    }
+
+    private void updateNotificationScrimState() {
+        boolean newValue = isSingleQsToneEnabled()
+                && TextUtils.equals(mScrimName, "notifications_scrim");
+        if (newValue == mIsNotificationScrim) return;
+        mIsNotificationScrim = newValue;
+        setVisibility(getVisibility());
+        setBlurRadius(0);
+        invalidate();
+    }
+
+    private void registerSettingsObserver() {
+        if (mSettingsObserver != null) return;
+        mSettingsObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+            @Override
+            public void onChange(boolean selfChange) {
+                updateNotificationScrimState();
+            }
+        };
+        ContentResolver resolver = getContext().getContentResolver();
+        resolver.registerContentObserver(
+                Settings.System.getUriFor(Settings.System.SINGLE_QS_TONE_ENABLED),
+                false, mSettingsObserver, UserHandle.USER_CURRENT);
     }
 }

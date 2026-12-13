@@ -157,6 +157,8 @@ public class DozeMachine {
                 case DOZE_AOD_MINMODE:
                     return Display.STATE_ON;
                 case DOZE_AOD:
+                    return parameters.isScreenOffPeekActive()
+                            ? Display.STATE_ON : Display.STATE_DOZE_SUSPEND;
                 case DOZE_AOD_PAUSING:
                     return Display.STATE_DOZE_SUSPEND;
                 default:
@@ -456,9 +458,15 @@ public class DozeMachine {
                 } else if (state != State.INITIALIZED && (wakefulness == WAKEFULNESS_AWAKE
                         || wakefulness == WAKEFULNESS_WAKING)) {
                     nextState = State.FINISH;
+                } else if (state == State.DOZE_PULSE_DONE && mDozeHost.isWakeAndUnlocking()) {
+                    // A biometric wake and unlock ends the pulse before PowerManager starts
+                    // waking up. Going back to DOZE then would turn the display off (without
+                    // AOD) just before it is turned on again.
+                    Log.i(TAG, "Pulse ended by biometric wake and unlock, finishing doze");
+                    nextState = State.FINISH;
                 } else if (mDockManager.isDocked()) {
                     nextState = mDockManager.isHidden() ? State.DOZE : State.DOZE_AOD_DOCKED;
-                } else if (mAmbientDisplayConfig.alwaysOnEnabled(mUserTracker.getUserId())) {
+                } else if (mAmbientDisplayConfig.screenOffAodEnabled(mUserTracker.getUserId())) {
                     nextState = State.DOZE_AOD;
                 } else {
                     nextState = State.DOZE;

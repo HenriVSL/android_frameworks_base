@@ -125,6 +125,7 @@ import com.android.internal.compat.IPlatformCompat;
 import com.android.internal.content.PackageMonitor;
 import com.android.internal.os.BackgroundThread;
 import com.android.internal.util.DumpUtils;
+import com.android.internal.util.infinity.Utils;
 import com.android.server.FgThread;
 import com.android.server.LocalServices;
 import com.android.server.SoundTriggerInternal;
@@ -784,7 +785,7 @@ public class VoiceInteractionManagerService extends SystemService {
             // If forceInteractorPackage exists, try to apply the interactor from this package if
             // possible and ignore the regular interactor setting.
             String forceInteractorPackage =
-                    getForceVoiceInteractionServicePackage(mContext.getResources());
+                    getForceVoiceInteractionServicePackage(mContext);
             if (forceInteractorPackage != null) {
                 curInteractorInfo = findAvailInteractor(userHandle, forceInteractorPackage);
                 if (curInteractorInfo != null) {
@@ -866,8 +867,16 @@ public class VoiceInteractionManagerService extends SystemService {
                 setCurInteractor(new ComponentName(curInteractorInfo.getServiceInfo().packageName,
                         curInteractorInfo.getServiceInfo().name), userHandle);
             } else {
-                // No voice interactor, so clear the setting.
-                setCurInteractor(null, userHandle);
+                // Before clearing, preserve the assistant that was configured in Settings
+                final ComponentName assistant = getCurAssistant(userHandle);
+                final ComponentName assistantInteractor =
+                        findInteractorForAssistant(userHandle, assistant);
+                if (assistantInteractor != null) {
+                    setCurInteractor(assistantInteractor, userHandle);
+                } else {
+                    // No voice interactor, so clear the setting.
+                    setCurInteractor(null, userHandle);
+                }
             }
 
             initRecognizer(userHandle);
@@ -885,17 +894,18 @@ public class VoiceInteractionManagerService extends SystemService {
             // recognition feature (including low-ram devices where notLowRam="true" takes effect),
             // unless the device's configuration has explicitly set the config flag for a fixed
             // voice interaction service.
-            if (getForceVoiceInteractionServicePackage(context.getResources()) != null) {
+            if (getForceVoiceInteractionServicePackage(context) != null) {
                 return true;
             }
             return context.getPackageManager()
                     .hasSystemFeature(PackageManager.FEATURE_VOICE_RECOGNIZERS);
         }
 
-        private String getForceVoiceInteractionServicePackage(Resources res) {
-            String interactorPackage = res.getString(
+        private String getForceVoiceInteractionServicePackage(Context context) {
+            String interactorPackage = context.getResources().getString(
                     com.android.internal.R.string.config_forceVoiceInteractionServicePackage);
-            return TextUtils.isEmpty(interactorPackage) ? null : interactorPackage;
+            return TextUtils.isEmpty(interactorPackage)
+                || !Utils.isPackageInstalled(context, interactorPackage) ? null : interactorPackage;
         }
 
         public void activityManagerReady() {
@@ -1073,6 +1083,25 @@ public class VoiceInteractionManagerService extends SystemService {
         public String getDefaultAssistant() {
             String assistant = mContext.getString(R.string.config_defaultAssistant);
             return TextUtils.isEmpty(assistant) ? null : assistant;
+        }
+
+        @Nullable
+        private ComponentName findInteractorForAssistant(@UserIdInt int user,
+                @Nullable ComponentName assistant) {
+            if (assistant == null) {
+                return null;
+            }
+            for (ResolveInfo resolveInfo : queryInteractorServices(user,
+                    assistant.getPackageName())) {
+                ServiceInfo serviceInfo = resolveInfo.serviceInfo;
+                VoiceInteractionServiceInfo info =
+                        new VoiceInteractionServiceInfo(mContext.getPackageManager(), serviceInfo);
+                if (info.getParseError() == null && info.getSupportsAssist()
+                        && info.getRecognitionService() != null) {
+                    return serviceInfo.getComponentName();
+                }
+            }
+            return null;
         }
 
         ComponentName getCurInteractor(int userHandle) {
@@ -1486,7 +1515,7 @@ public class VoiceInteractionManagerService extends SystemService {
                                 .getString(R.string.config_defaultContextualSearchPackageName);
                         ComponentName currInteractor =
                                 getCurInteractor(Binder.getCallingUserHandle().getIdentifier());
-                        if (currInteractor == null
+                        if (currInteractor == null || !Utils.isPackageInstalled(mContext, csPkgName)
                                 || !csPkgName.equals(currInteractor.getPackageName())) {
                             // Check if the interactor can handle Contextual Search.
                             // If not, return failure.
@@ -3418,7 +3447,7 @@ public class VoiceInteractionManagerService extends SystemService {
         private Intent getContextualSearchIntent(Bundle args) {
             String csPkgName = mContext.getResources()
                     .getString(R.string.config_defaultContextualSearchPackageName);
-            if (csPkgName.isEmpty()) {
+            if (csPkgName.isEmpty() || !Utils.isPackageInstalled(mContext, csPkgName)) {
                 // Return null if csPackageName is not specified.
                 return null;
             }

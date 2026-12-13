@@ -1019,7 +1019,7 @@ class UserController implements Handler.Callback {
             // Suppress double notifications for managed profiles that
             // were unlocked automatically as part of their parent user being
             // unlocked.  TODO(b/217442918): this code doesn't work correctly.
-            final boolean quiet = info.isManagedProfile();
+            final boolean quiet = info.isManagedProfile() || info.isCloneProfile();
             mInjector.sendPreBootBroadcast(userId, quiet,
                     () -> finishUserUnlockedCompleted(uss));
         } else {
@@ -1978,6 +1978,11 @@ class UserController implements Handler.Callback {
     }
 
     boolean startUserInBackgroundTemporarily(@UserIdInt int userId, int durationSecs) {
+        synchronized (mLock) {
+            if (!mReady) {
+                return false;
+            }
+        }
         return startUserNoChecks(userId, Display.DEFAULT_DISPLAY, USER_START_MODE_BACKGROUND,
                 durationSecs, /* unlockListener= */ null);
     }
@@ -2204,6 +2209,16 @@ class UserController implements Handler.Callback {
                             autoStopUserInSecs, unlockListener));
                     t.traceEnd(); // updateStartedUserArrayStarting
                     return true;
+                } else if (uss.state == UserState.STATE_STOPPING) {
+                    // Cancel the stop while still holding mLock, so a pending
+                    // finishUserStopping() doesn't continue to shutdown while racing
+                    // continueStartUserInternal() on the handler thread.
+                    Slogf.i(TAG, "User #" + userId
+                            + " is stopping - aborting the stop process to start it");
+                    uss.setState(uss.lastState);
+                    updateStartedUserArrayLU();
+                    needStart = true;
+                    updateUmState = true;
                 }
             }
 

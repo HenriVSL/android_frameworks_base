@@ -16,6 +16,7 @@
 
 package com.android.systemui.qs.composefragment.viewmodel
 
+import android.content.Context
 import android.content.res.Resources
 import androidx.annotation.FloatRange
 import androidx.annotation.VisibleForTesting
@@ -97,6 +98,7 @@ class QSFragmentComposeViewModel
 constructor(
     containerViewModelFactory: QuickSettingsContainerViewModel.Factory,
     @ShadeDisplayAware private val resources: Resources,
+    @ShadeDisplayAware private val context: Context,
     quickQuickSettingsViewModelFactory: QuickQuickSettingsViewModel.Factory,
     footerActionsViewModelFactory: FooterActionsViewModel.Factory,
     private val footerActionsController: FooterActionsController,
@@ -229,6 +231,18 @@ constructor(
 
     var isSmallScreen by mutableStateOf(false)
 
+    val isLegacySplitShade: Boolean
+        get() =
+            try {
+                android.provider.Settings.System.getInt(
+                    context.contentResolver,
+                    android.provider.Settings.System.QS_SPLIT_SHADE,
+                    0
+                ) != 0 && context.resources.configuration.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            } catch (_: Throwable) {
+                false
+            }
+
     var heightOverride by mutableIntStateOf(-1)
 
     var isPanelExpanded by mutableStateOf(false)
@@ -292,7 +306,7 @@ constructor(
             isInBouncerTransit ->
                 BouncerPanelExpansionCalculator.aboutToShowBouncerProgress(alphaProgress)
             isKeyguardState -> alphaProgress
-            isSmallScreen -> ShadeInterpolation.getContentAlpha(alphaProgress)
+            isSmallScreen || isLegacySplitShade -> ShadeInterpolation.getContentAlpha(alphaProgress)
             else -> largeScreenShadeInterpolator.getQsAlpha(alphaProgress)
         }
     }
@@ -452,7 +466,7 @@ constructor(
 
     private val alphaProgress by derivedStateOf {
         when {
-            isSmallScreen -> 1f
+            isSmallScreen || isLegacySplitShade -> 1f
             isInSplitShade ->
                 if (isTransitioningToFullShade || isKeyguardState) {
                     lockscreenToShadeProgress

@@ -313,6 +313,10 @@ class TransitionLayout @JvmOverloads constructor(
         currentState = state
         applyCurrentState()
     }
+
+    override fun hasOverlappingRendering(): Boolean {
+        return false
+    }
 }
 
 class TransitionViewState {

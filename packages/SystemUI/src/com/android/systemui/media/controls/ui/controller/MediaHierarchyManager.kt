@@ -134,6 +134,8 @@ constructor(
     private var allowMediaPlayerOnLockScreen: Boolean = true
     private val lockScreenMediaPlayerUri =
         secureSettings.getUriFor(Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN)
+    private val lockScreenMediaInfinityUri =
+        secureSettings.getUriFor("infinity_bar_lockscreen_media_enabled")
 
     /**
      * Whether we "skip" QQS during panel expansion.
@@ -386,7 +388,7 @@ constructor(
     /** Is the Media Control StatusBarPopup showing */
     var isMediaControlPopupShowing: Boolean = false
         set(value) {
-            if (field != value && StatusBarPopupChips.isEnabled) {
+            if (field != value) {
                 field = value
                 updateDesiredLocation(forceNoAnimation = true)
             }
@@ -662,8 +664,13 @@ constructor(
         val settingsObserver: ContentObserver =
             object : ContentObserver(handler) {
                 override fun onChange(selfChange: Boolean, uri: Uri?) {
-                    if (uri == lockScreenMediaPlayerUri) {
-                        allowMediaPlayerOnLockScreen =
+                    if (uri == lockScreenMediaPlayerUri || uri == lockScreenMediaInfinityUri) {
+                        val isInfinityBarMediaEnabled = secureSettings.getBoolForUser(
+                            "infinity_bar_lockscreen_media_enabled",
+                            false,
+                            UserHandle.USER_CURRENT,
+                        )
+                        allowMediaPlayerOnLockScreen = !isInfinityBarMediaEnabled &&
                             secureSettings.getBoolForUser(
                                 Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN,
                                 true,
@@ -674,6 +681,11 @@ constructor(
             }
         secureSettings.registerContentObserverForUserAsync(
             Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN,
+            settingsObserver,
+            UserHandle.USER_ALL,
+        )
+        secureSettings.registerContentObserverForUserAsync(
+            "infinity_bar_lockscreen_media_enabled",
             settingsObserver,
             UserHandle.USER_ALL,
         )
@@ -716,6 +728,17 @@ constructor(
             inSplitShade =
                 splitShadeStateController.shouldUseSplitNotificationShade(context.resources)
         }
+        val isInfinityBarMediaEnabled = secureSettings.getBoolForUser(
+            "infinity_bar_lockscreen_media_enabled",
+            false,
+            UserHandle.USER_CURRENT,
+        )
+        allowMediaPlayerOnLockScreen = !isInfinityBarMediaEnabled &&
+            secureSettings.getBoolForUser(
+                Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN,
+                true,
+                UserHandle.USER_CURRENT
+            )
     }
 
     /**
@@ -1283,8 +1306,7 @@ constructor(
             (onCommunalNotDreaming && qsExpansion == 0.0f) || onCommunalDreamingAndShadeExpanding
         val location =
             when {
-                isMediaControlPopupShowing && StatusBarPopupChips.isEnabled ->
-                    LOCATION_STATUS_BAR_POPUP
+                isMediaControlPopupShowing -> LOCATION_STATUS_BAR_POPUP
                 dreamOverlayActive && dreamMediaComplicationActive -> LOCATION_DREAM_OVERLAY
                 onCommunal -> LOCATION_COMMUNAL_HUB
                 (qsExpansion > 0.0f || inSplitShade) && !onLockscreen -> LOCATION_QS

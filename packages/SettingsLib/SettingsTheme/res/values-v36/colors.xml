@@ -46,7 +46,7 @@
     <!-- Material next track outline color-->
     <color name="settingslib_track_online_color">@color/settingslib_switch_track_outline_color</color>
 
-    <color name="settingslib_colorSurfaceHeader">@color/settingslib_materialColorSurfaceVariant</color>
+    <color name="settingslib_colorSurfaceHeader">@android:color/system_neutral1_50</color>
 
     <color name="settingslib_text_color_preference_category_title">@color/settingslib_materialColorPrimary</color>
 
@@ -54,4 +54,5 @@
     <color name="settingslib_spinner_title_color">@color/settingslib_materialColorOnPrimaryContainer</color>
     <!-- The text color of dropdown item title -->
     <color name="settingslib_spinner_dropdown_color">@color/settingslib_materialColorOnPrimaryContainer</color>
+    <color name="legacy_settingslib_materialColorSurfaceContainer">@android:color/system_neutral1_50</color>
 </resources>

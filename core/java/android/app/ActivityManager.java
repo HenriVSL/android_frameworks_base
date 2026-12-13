@@ -1859,7 +1859,7 @@ public class ActivityManager {
      * @hide
      */
     public static boolean isSmallBatteryDevice() {
-        return RoSystemProperties.CONFIG_SMALL_BATTERY;
+        return true;
     }
 
     /**
@@ -1870,10 +1870,7 @@ public class ActivityManager {
      */
     @TestApi
     static public boolean isHighEndGfx() {
-        return !isLowRamDeviceStatic()
-                && !RoSystemProperties.CONFIG_AVOID_GFX_ACCEL
-                && !Resources.getSystem()
-                        .getBoolean(com.android.internal.R.bool.config_avoidGfxAccel);
+        return false;
     }
 
     /**

@@ -29,10 +29,13 @@ import android.graphics.Canvas;
 import android.graphics.RecordingCanvas;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Paint;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.DisplayManager.DisplayListener;
+import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.SystemProperties;
 import android.os.Trace;
 import android.service.wallpaper.WallpaperService;
 import android.util.Log;
@@ -111,8 +114,11 @@ public class ImageWallpaper extends WallpaperService {
     }
 
     class CanvasEngine extends WallpaperService.Engine implements DisplayListener {
+        private static final long DIM_DEBOUNCE_MS = 300;
         private WallpaperManager mWallpaperManager;
         private final ImageWallpaperColorExtractor mColorExtractor;
+        private final Handler mDimHandler = new Handler(Looper.getMainLooper());
+        private Runnable mPendingDimUpdate;
         private SurfaceHolder mSurfaceHolder;
         private boolean mDrawn = false;
         @VisibleForTesting
@@ -295,9 +301,30 @@ public class ImageWallpaper extends WallpaperService {
             } catch (IllegalStateException e) {
                 Log.w(TAG, "Unable to lock canvas", e);
             }
+
             if (canvas != null) {
                 Rect dest = mSurfaceHolder.getSurfaceFrame();
                 try {
+                    int blurType = SystemProperties.getInt("persist.sys.wallpaper.blur_enabled", 0);
+                    // allow for both home and ls wallpaper, lockscreen only, home only
+                    if (blurType == 1 || (blurType == 2 && isLockScreenWallpaper()) || (blurType == 3 && !isLockScreenWallpaper())) {
+                        int userBlurRadius;
+                        switch (blurType) {
+                            case 1: // Frosted glass
+                                userBlurRadius = 200;
+                                break;
+                            default: // Glass
+                                userBlurRadius = 25;
+                                break;
+                        }
+                        bitmap = WallpaperUtils.getBlurredBitmap(bitmap, userBlurRadius, getDisplayContext());
+                    }
+                    // allow for both home and ls wallpaper, lockscreen only, home only
+                    int dimType = SystemProperties.getInt("persist.sys.wallpaper.dim_enabled", 0);
+                    if (dimType == 1 || (dimType == 2 && isLockScreenWallpaper()) || (dimType == 3 && !isLockScreenWallpaper())) {
+                        int dimLevel = SystemProperties.getInt("persist.sys.wallpaper.dim_level", 10);
+                        bitmap = WallpaperUtils.getDimmedBitmap(bitmap, dimLevel);
+                    }
                     canvas.drawBitmap(bitmap, null, dest, null);
                     mDrawn = true;
                 } finally {
@@ -306,6 +333,11 @@ public class ImageWallpaper extends WallpaperService {
             }
             Trace.endSection();
         }
+
+	    private boolean isLockScreenWallpaper() {
+		    return (this.getWallpaperFlags() & FLAG_LOCK)
+				    == FLAG_LOCK;
+	    }
 
         @VisibleForTesting
         boolean isBitmapLoaded() {
@@ -497,7 +529,11 @@ public class ImageWallpaper extends WallpaperService {
 
         @Override
         public void onDimAmountChanged(float dimAmount) {
-            mColorExtractor.onDimAmountChanged(dimAmount);
+            if (mPendingDimUpdate != null) {
+                mDimHandler.removeCallbacks(mPendingDimUpdate);
+            }
+            mPendingDimUpdate = () -> mColorExtractor.onDimAmountChanged(dimAmount);
+            mDimHandler.postDelayed(mPendingDimUpdate, DIM_DEBOUNCE_MS);
         }
 
         @Override

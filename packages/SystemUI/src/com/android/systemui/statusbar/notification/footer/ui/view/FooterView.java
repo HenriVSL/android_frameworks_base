@@ -328,7 +328,9 @@ public class FooterView extends StackScrollerDecorView {
                     }
                 } else {
                     scHigh = mContext.getColor(
-                            com.android.internal.R.color.materialColorSurfaceContainer);
+                            com.android.systemui.util.QSTileAlternateColorCache.isAlternateColorEnabled(mContext)
+                                    ? com.android.internal.R.color.materialColorSurfaceContainerHigh
+                                    : com.android.internal.R.color.materialColorSurfaceContainer);
                 }
             } else {
                 scHigh = mContext.getColor(

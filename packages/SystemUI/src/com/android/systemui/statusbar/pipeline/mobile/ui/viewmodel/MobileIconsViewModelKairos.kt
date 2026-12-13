@@ -173,10 +173,14 @@ constructor(
             override val isSingleCarrier: State<Boolean> = latest(true) { isSingleCarrier }
             override val isRoaming: State<Boolean> = latest(false) { isRoaming }
             override val isForceHidden: State<Boolean> = latest(false) { isForceHidden }
+            override val isRoamingForceHidden: State<Boolean> = latest(false) { isRoamingForceHidden }
             override val isAllowedDuringAirplaneMode: State<Boolean> =
                 latest(false) { isAllowedDuringAirplaneMode }
             override val carrierNetworkChangeActive: State<Boolean> =
                 latest(false) { carrierNetworkChangeActive }
+            override val shouldShowFourgIcon: State<Boolean> = latest(false) { shouldShowFourgIcon }
+            override val disableStackedMobileIcons: State<Boolean> = latest(false) { disableStackedMobileIcons }
+            override val smallMobileData: State<Boolean> = latest(false) { smallMobileData }
         }
 
     private fun trackedCommonViewModel(subId: Int) =
@@ -195,6 +199,7 @@ constructor(
             override val contentDescription: State<MobileContentDescription?> =
                 latest(null) { contentDescription }
             override val roaming: State<Boolean> = latest(false) { roaming }
+            override val isRoamingVisible: State<Boolean> = stateOf(false)
             override val networkTypeIcon: State<Icon.Resource?> = latest(null) { networkTypeIcon }
             override val networkTypeBackground: State<Icon.Resource?> =
                 latest(null) { networkTypeBackground }
@@ -202,6 +207,7 @@ constructor(
             override val activityOutVisible: State<Boolean> = latest(false) { activityOutVisible }
             override val activityContainerVisible: State<Boolean> =
                 latest(false) { activityContainerVisible }
+            override val smallMobileData: State<Boolean> = latest(false) { smallMobileData }
         }
 
     private fun BuildScope.commonViewModel(subId: Int, iconInteractor: MobileIconInteractorKairos) =

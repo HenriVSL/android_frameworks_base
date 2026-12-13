@@ -26,16 +26,32 @@ import android.content.res.Resources.NotFoundException;
 import android.content.res.Resources.Theme;
 import android.content.res.XmlResourceParser;
 import android.os.SystemClock;
+import android.os.SystemProperties;
+import android.provider.Settings;
 import android.ravenwood.annotation.RavenwoodIgnore;
 import android.ravenwood.annotation.RavenwoodKeepPartialClass;
 import android.util.AttributeSet;
+import android.util.DisplayMetrics;
+import android.util.PathParser;
 import android.util.Xml;
 import android.view.InflateException;
+
+import com.android.internal.R;
 
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
 
 import java.io.IOException;
+
+/**
+ * Defines a custom interpolator for slide animations.
+ */
+class OutExpoInterpolator implements Interpolator {
+    @Override
+    public float getInterpolation(float t) {
+        return (t == 1.0f) ? 1.0f : 1 - (float) Math.pow(2, -10 * t);
+    }
+}
 
 /**
  * Defines common utilities for working with animations.
@@ -51,6 +67,16 @@ public class AnimationUtils {
      */
     private static final int TOGETHER = 0;
     private static final int SEQUENTIALLY = 1;
+
+    private static Animation sActivityOpenEnterAnim;
+    private static Animation sActivityOpenExitAnim;
+    private static Animation sActivityCloseEnterAnim;
+    private static Animation sActivityCloseExitAnim;
+    private static int sLastAnimStyle = -1;
+
+    /** @hide **/
+    public static final boolean sPerfAnimEnabled = SystemProperties.getBoolean(
+            "persist.sys.activity_anim_perf_override", false);
 
     private static class AnimationState {
         boolean animationClockLocked;
@@ -145,6 +171,248 @@ public class AnimationUtils {
     public static Animation loadAnimation(Context context, @AnimRes int id)
             throws NotFoundException {
 
+        final int animStyle = Settings.System.getInt(
+                context.getContentResolver(), "system_animation_style", 0);
+        if (animStyle != sLastAnimStyle) {
+            clearCachedAnimations();
+            sLastAnimStyle = animStyle;
+        }
+        if (animStyle != 0) {
+            final Animation styledAnimation = getStyledActivityAnimation(id, animStyle);
+            if (styledAnimation != null) {
+                return styledAnimation;
+            }
+        }
+
+        return loadAnimationFromXml(context, id);
+    }
+
+    private static Animation getPerfOverrideAnimation(@AnimRes int id) {
+        switch (id) {
+            case R.anim.activity_open_enter:
+                return ActivityAnimations.getOpenEnter();
+            case R.anim.activity_open_exit:
+                return ActivityAnimations.getOpenExit();
+            case R.anim.activity_close_enter:
+                return ActivityAnimations.getCloseEnter();
+            case R.anim.activity_close_exit:
+                return ActivityAnimations.getCloseExit();
+            case R.anim.app_starting_exit:
+                return ActivityAnimations.getAppStartingExit();
+            default:
+                return null;
+        }
+    }
+
+    private static Animation getStyledActivityAnimation(@AnimRes int id, int animStyle) {
+        switch (id) {
+            case R.anim.activity_open_enter:
+                if (animStyle == 4) return ActivityAnimations.getOpenEnter();
+                return getActivityOpenEnterAnim(animStyle);
+            case R.anim.activity_open_exit:
+                if (animStyle == 4) return ActivityAnimations.getOpenExit();
+                return getActivityOpenExitAnim(animStyle);
+            case R.anim.activity_close_enter:
+                if (animStyle == 4) return ActivityAnimations.getCloseEnter();
+                return getActivityCloseEnterAnim(animStyle);
+            case R.anim.activity_close_exit:
+                if (animStyle == 4) return ActivityAnimations.getCloseExit();
+                return getActivityCloseExitAnim(animStyle);
+            case R.anim.app_starting_exit:
+                if (animStyle == 4) return ActivityAnimations.getAppStartingExit();
+                return null;
+            default:
+                return null;
+        }
+    }
+
+    private static void clearCachedAnimations() {
+        sActivityOpenEnterAnim = null;
+        sActivityOpenExitAnim = null;
+        sActivityCloseEnterAnim = null;
+        sActivityCloseExitAnim = null;
+    }
+
+    private static Animation getActivityOpenEnterAnim(int animStyle) {
+        if (sActivityOpenEnterAnim == null) {
+            sActivityOpenEnterAnim = createActivityOpenEnterAnim(animStyle);
+        }
+        return sActivityOpenEnterAnim;
+    }
+
+    private static Animation getActivityOpenExitAnim(int animStyle) {
+        if (sActivityOpenExitAnim == null) {
+            sActivityOpenExitAnim = createActivityOpenExitAnim(animStyle);
+        }
+        return sActivityOpenExitAnim;
+    }
+
+    private static Animation getActivityCloseEnterAnim(int animStyle) {
+        if (sActivityCloseEnterAnim == null) {
+            sActivityCloseEnterAnim = createActivityCloseEnterAnim(animStyle);
+        }
+        return sActivityCloseEnterAnim;
+    }
+
+    private static Animation getActivityCloseExitAnim(int animStyle) {
+        if (sActivityCloseExitAnim == null) {
+            sActivityCloseExitAnim = createActivityCloseExitAnim(animStyle);
+        }
+        return sActivityCloseExitAnim;
+    }
+
+    private static Animation createActivityOpenEnterAnim(int animStyle) {
+        if (animStyle <= 2) {
+            AnimationSet animationSet = new AnimationSet(false);
+            animationSet.setZAdjustment(Animation.ZORDER_TOP);
+            TranslateAnimation translateAnimation = new TranslateAnimation(
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 1f,
+                    Animation.RELATIVE_TO_SELF, 0.0f);
+            translateAnimation.setInterpolator(fastOutSlowIn());
+            translateAnimation.setDuration(425L);
+            animationSet.addAnimation(translateAnimation);
+            if (animStyle == 2) {
+                ScaleAnimation scaleAnimation = new ScaleAnimation(
+                        0f, 1f,
+                        0f, 1f,
+                        Animation.RELATIVE_TO_SELF, 0.5f,
+                        Animation.RELATIVE_TO_SELF, 0.5f);
+                scaleAnimation.setDuration(425L);
+                scaleAnimation.setInterpolator(fastOutSlowIn());
+                animationSet.addAnimation(scaleAnimation);
+            }
+            return animationSet;
+        } else if (animStyle == 3) {
+            AnimationSet animationSet = new AnimationSet(false);
+            TranslateAnimation slideIn = new TranslateAnimation(
+                    Animation.RELATIVE_TO_SELF, 1.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f
+            );
+            slideIn.setDuration(600L);
+            slideIn.setInterpolator(new OutExpoInterpolator());
+            animationSet.addAnimation(slideIn);
+            return animationSet;
+        }
+        return null;
+    }
+
+    private static Animation createActivityOpenExitAnim(int animStyle) {
+        if (animStyle <= 2) {
+            AnimationSet animationSet = new AnimationSet(false);
+            TranslateAnimation translateAnimation = new TranslateAnimation(
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, -0.019999981f);
+            translateAnimation.setDuration(425L);
+            translateAnimation.setInterpolator(fastOutSlowIn());
+            animationSet.addAnimation(translateAnimation);
+            AlphaAnimation alphaAnimation = new AlphaAnimation(1.0f, 0.9f);
+            alphaAnimation.setDuration(117L);
+            alphaAnimation.setInterpolator(new LinearInterpolator());
+            animationSet.addAnimation(alphaAnimation);
+            return animationSet;
+        } else if (animStyle == 3) {
+            AnimationSet animationSet = new AnimationSet(false);
+            TranslateAnimation slideLeft = new TranslateAnimation(
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, -0.30f,
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f
+            );
+            slideLeft.setDuration(600L);
+            slideLeft.setInterpolator(new OutExpoInterpolator());
+            animationSet.addAnimation(slideLeft);
+            return animationSet;
+        }
+        return null;
+    }
+
+    private static Animation createActivityCloseEnterAnim(int animStyle) {
+        if (animStyle <= 2) {
+            AnimationSet animationSet = new AnimationSet(false);
+            TranslateAnimation translateAnimation = new TranslateAnimation(
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, -0.019999981f,
+                    Animation.RELATIVE_TO_SELF, 0.0f);
+            translateAnimation.setDuration(425L);
+            translateAnimation.setInterpolator(fastOutSlowIn());
+            animationSet.addAnimation(translateAnimation);
+            AlphaAnimation alphaAnimation = new AlphaAnimation(0.9f, 1.0f);
+            alphaAnimation.setDuration(425L);
+            alphaAnimation.setInterpolator(activityCloseDim());
+            animationSet.addAnimation(alphaAnimation);
+            return animationSet;
+        } else if (animStyle == 3) {
+            AnimationSet animationSet = new AnimationSet(false);
+            TranslateAnimation slideIn = new TranslateAnimation(
+                    Animation.RELATIVE_TO_SELF, -0.30f,
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f
+            );
+            slideIn.setDuration(600L);
+            slideIn.setInterpolator(new OutExpoInterpolator());
+            animationSet.addAnimation(slideIn);
+            return animationSet;
+        }
+        return null;
+    }
+
+    private static Animation createActivityCloseExitAnim(int animStyle) {
+        if (animStyle <= 2) {
+            AnimationSet animationSet = new AnimationSet(false);
+            TranslateAnimation translateAnimation = new TranslateAnimation(
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 1f);
+            translateAnimation.setDuration(425L);
+            translateAnimation.setInterpolator(fastOutSlowIn());
+            animationSet.addAnimation(translateAnimation);
+            ClipRectAnimationF clipRectAnimationF = new ClipRectAnimationF(
+                    0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.959f, 1.0f, 1.0f);
+            clipRectAnimationF.setDuration(425L);
+            clipRectAnimationF.setInterpolator(fastOutExtraSlowIn());
+            animationSet.addAnimation(clipRectAnimationF);
+            return animationSet;
+        } else if (animStyle == 3) {
+            AnimationSet animationSet = new AnimationSet(false);
+            TranslateAnimation slideOut = new TranslateAnimation(
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 1.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f,
+                    Animation.RELATIVE_TO_SELF, 0.0f
+            );
+            slideOut.setDuration(600L);
+            slideOut.setInterpolator(new OutExpoInterpolator());
+            animationSet.addAnimation(slideOut);
+            return animationSet;
+        }
+        return null;
+    }
+
+    private static Interpolator fastOutSlowIn() {
+        return new PathInterpolator(0.4F, 0.0F, 0.2F, 1.0F);
+    }
+
+    private static Interpolator activityCloseDim() {
+        return new PathInterpolator(0.33f, 0.0f, 1.0f, 1.0f);
+    }
+
+    private static Interpolator fastOutExtraSlowIn() {
+        return new PathInterpolator(PathParser.createPathFromPathData(
+                "M 0,0 C 0.05, 0, 0.133333, 0.06, 0.166666, 0.4 "
+                + "C 0.208333, 0.82, 0.25, 1, 1, 1"));
+    }
+
+    private static Animation loadAnimationFromXml(Context context, @AnimRes int id)
+            throws NotFoundException {
         XmlResourceParser parser = null;
         try {
             parser = context.getResources().getAnimation(id);
@@ -424,5 +692,173 @@ public class AnimationUtils {
             }
         }
         return interpolator;
+    }
+
+    /** @hide */
+    public final class ActivityAnimations {
+
+        private static Animation sOpenEnter;
+        private static Animation sOpenExit;
+        private static Animation sCloseEnter;
+        private static Animation sCloseExit;
+        private static Animation sAppStartingExit;
+
+        private static SpringInterpolator sSpatialSpec;
+        private static SpringInterpolator sEffectsSpec;
+
+        private static final float DISTANCE = 0.333f;
+        private static final long APP_STARTING_EXIT_DURATION_MS = 150L;
+
+        private ActivityAnimations() {}
+
+        /** @hide */
+        public static void preload() {
+            sSpatialSpec = new SpringInterpolator(0.8f, 380f);
+            sEffectsSpec = new SpringInterpolator(1.0f, 3800f);
+            sOpenEnter = new ActivityAnimFactory()
+                    .fromX(1.0f)
+                    .toX(0.0f)
+                    .build();
+            sOpenExit = new ActivityAnimFactory()
+                    .fromX(0.0f)
+                    .toX(-DISTANCE)
+                    .build();
+            sCloseEnter = new ActivityAnimFactory()
+                        .fromX(-DISTANCE)
+                        .toX(0.0f)
+                        .build();
+            sCloseExit = new ActivityAnimFactory()
+                        .fromX(0.0f)
+                        .toX(1.0f)
+                        .build();
+            sAppStartingExit = buildAppStartingExit();
+        }
+
+        private static Animation buildAppStartingExit() {
+            Animation animation = new AlphaAnimation(1.0f, 0.0f);
+            animation.setDuration(APP_STARTING_EXIT_DURATION_MS);
+            animation.setInterpolator(new LinearInterpolator());
+            return animation;
+        }
+
+        private static class ActivityAnimFactory {
+            private float fromX = 0f, toX = 0f;
+
+            public ActivityAnimFactory fromX(float ratio) {
+                this.fromX = ratio;
+                return this;
+            }
+
+            public ActivityAnimFactory toX(float ratio) {
+                this.toX = ratio;
+                return this;
+            }
+
+            public Animation build() {
+                AnimationSet animationSet = new AnimationSet(false);
+                TranslateAnimation slide = new TranslateAnimation(
+                        Animation.RELATIVE_TO_SELF, fromX,
+                        Animation.RELATIVE_TO_SELF, toX,
+                        Animation.RELATIVE_TO_SELF, 0f,
+                        Animation.RELATIVE_TO_SELF, 0f
+                );
+                slide.setDuration(sSpatialSpec.getDurationMs());
+                slide.setInterpolator(sSpatialSpec);
+                animationSet.addAnimation(slide);
+                return animationSet;
+            }
+        }
+
+        /** @hide */
+        public static Animation getOpenEnter() {
+            maybeInit();
+            return sOpenEnter;
+        }
+
+        /** @hide */
+        public static Animation getOpenExit() {
+            maybeInit();
+            return sOpenExit;
+        }
+
+        /** @hide */
+        public static Animation getCloseEnter() {
+            maybeInit();
+            return sCloseEnter;
+        }
+
+        /** @hide */
+        public static Animation getCloseExit() {
+            maybeInit();
+            return sCloseExit;
+        }
+
+        /** @hide */
+        public static Animation getAppStartingExit() {
+            maybeInit();
+            return sAppStartingExit;
+        }
+
+        private static void maybeInit() {
+            if (sOpenEnter == null || sOpenExit == null || sCloseEnter == null
+                    || sCloseExit == null || sAppStartingExit == null
+                    || sSpatialSpec == null || sEffectsSpec == null) {
+                preload();
+            }
+        }
+    }
+
+    /** @hide */
+    public static final class SpringInterpolator implements Interpolator {
+        private final float mDampingRatio;
+        private final float mOmega0;
+        private final long mDurationMs;
+        private final float mDurationSec;
+        private final float mEndOutput;
+        private final float mEndGap;
+
+        public SpringInterpolator(float dampingRatio, float stiffness) {
+            mDampingRatio = dampingRatio;
+            mOmega0 = (float) Math.sqrt(stiffness);
+            final float settleSec;
+            if (dampingRatio >= 1.0f) {
+                settleSec = 9.23f / mOmega0;
+            } else {
+                settleSec = 6.91f / (dampingRatio * mOmega0);
+            }
+            mDurationMs = Math.max(50L, (long) (settleSec * 1000f));
+            mDurationSec = mDurationMs / 1000f;
+            mEndOutput = rawSpring(mDurationSec);
+            mEndGap = 1.0f - mEndOutput;
+        }
+
+        public long getDurationMs() {
+            return mDurationMs;
+        }
+
+        private float rawSpring(float t) {
+            final float zeta = mDampingRatio;
+            final float w0 = mOmega0;
+            if (zeta < 1.0f) {
+                final float wd = w0 * (float) Math.sqrt(1.0f - zeta * zeta);
+                final float env = (float) Math.exp(-zeta * w0 * t);
+                return 1.0f - env * ((float) Math.cos(wd * t)
+                        + (zeta * w0 / wd) * (float) Math.sin(wd * t));
+            } else if (zeta > 1.0f) {
+                final float d = (float) Math.sqrt(zeta * zeta - 1.0f);
+                final float r1 = -w0 * (zeta - d);
+                final float r2 = -w0 * (zeta + d);
+                return 1.0f - (r2 * (float) Math.exp(r1 * t)
+                        - r1 * (float) Math.exp(r2 * t)) / (r2 - r1);
+            } else {
+                final float env = (float) Math.exp(-w0 * t);
+                return 1.0f - env * (1.0f + w0 * t);
+            }
+        }
+
+        @Override
+        public float getInterpolation(float input) {
+            return rawSpring(input * mDurationSec) + mEndGap * input;
+        }
     }
 }

@@ -26,6 +26,7 @@ import static android.view.MotionEvent.ACTION_UP;
 import static com.android.app.tracing.TrackGroupUtils.trackGroup;
 import static com.android.internal.jank.InteractionJankMonitor.CUJ_NOTIFICATION_SHADE_SCROLL_FLING;
 import static com.android.internal.jank.InteractionJankMonitor.CUJ_SHADE_CLEAR_ALL;
+import static com.android.systemui.Flags.lockscreenBlurForNotifications;
 import static com.android.systemui.Flags.notificationDebugDrawing;
 import static com.android.systemui.Flags.physicalNotificationMovement;
 import static com.android.systemui.Flags.widerLandscapeNotifications;
@@ -60,7 +61,9 @@ import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
 import android.graphics.Shader;
+import android.hardware.power.Boost;
 import android.os.Bundle;
+import android.os.PowerManagerInternal;
 import android.os.SystemClock;
 import android.os.Trace;
 import android.util.AttributeSet;
@@ -93,6 +96,7 @@ import com.android.internal.jank.InteractionJankMonitor;
 import com.android.internal.policy.SystemBarUtils;
 import com.android.keyguard.BouncerPanelExpansionCalculator;
 import com.android.keyguard.KeyguardSliceView;
+import com.android.server.LocalServices;
 import com.android.systemui.Dependency;
 import com.android.systemui.Dumpable;
 import com.android.systemui.ExpandHelper;
@@ -145,6 +149,9 @@ import com.android.systemui.util.ListenerSet;
 import com.android.systemui.util.state.DownstreamObservableState;
 import com.android.systemui.util.state.ObservableState;
 
+import com.axion.applocker.AxAppLockerHelper;
+import android.service.notification.StatusBarNotification;
+
 import com.google.errorprone.annotations.CompileTimeConstant;
 
 import kotlin.Unit;
@@ -180,6 +187,15 @@ public class NotificationStackScrollLayout
     private static final String TAG = "StackScroller";
     private static final boolean SPEW = Log.isLoggable(TAG, Log.VERBOSE);
     private static final boolean DEBUG_CHILD_HEIGHT_CHANGE = false;
+    private static final int HEAVY_SHADE_VISIBLE_CHILD_COUNT = 5;
+    private static final long INTERACTION_BOOST_MIN_INTERVAL_HEAVY_MS = 350L;
+    private static final long INTERACTION_BOOST_MIN_INTERVAL_LIGHT_MS = 700L;
+    private static final long INTERACTION_BOOST_MIN_INTERVAL_NO_CONTENT_MS = 1200L;
+    private static final int INTERACTION_BOOST_MIN_DURATION_MS = 120;
+    private static final int INTERACTION_BOOST_MAX_DURATION_NO_CONTENT_MS = 240;
+    private static final int INTERACTION_BOOST_MAX_DURATION_LIGHT_MS = 420;
+    private static final int INTERACTION_BOOST_MAX_DURATION_MS = 700;
+
     private boolean mShadeNeedsToClose = false;
 
     @VisibleForTesting
@@ -298,6 +314,7 @@ public class NotificationStackScrollLayout
     private boolean mChildrenUpdateRequested;
     private boolean mIsExpansionChanging;
     private boolean mPanelTracking;
+    private long mLastInteractionBoostUptime = -INTERACTION_BOOST_MIN_INTERVAL_LIGHT_MS;
     private boolean mExpandingNotification;
     private boolean mExpandedInThisMotion;
     private boolean mShouldShowShelfOnly;
@@ -624,6 +641,8 @@ public class NotificationStackScrollLayout
      */
     private HeightSuppressionState mSuppressHeightState = HeightSuppressionState.None;
     private boolean mIsOnLockscreen;
+    /** Whether child rows have been told to drop their background blur regions. */
+    private boolean mBlurRegionsSuppressed;
 
     /** Pass splitShadeStateController to view and update split shade */
     public void passSplitShadeStateController(SplitShadeStateController splitShadeStateController) {
@@ -810,6 +829,16 @@ public class NotificationStackScrollLayout
             View child = getChildAt(i);
             if (child instanceof ActivatableNotificationView activatableView) {
                 activatableView.updateBackgroundColors();
+            }
+        }
+    }
+
+    /** Refreshes translucency state of all notification rows (e.g. after shade expand/collapse). */
+    public void updateIfNeeded() {
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child instanceof ActivatableNotificationView activatableView) {
+                activatableView.updateIfNeeded();
             }
         }
     }
@@ -1717,10 +1746,28 @@ public class NotificationStackScrollLayout
     @Override
     public void setAlpha(float alpha) {
         super.setAlpha(alpha);
+        updateChildrenBlurRegionSuppression(alpha);
         if (Trace.isEnabled()) {
             Trace.setCounter(
                     trackGroup(/* groupName= */ "shade", /* trackName= */ "NSSLResultingAlpha"),
                     (int) (alpha * 100));
+        }
+    }
+
+    /** Drop child blur regions while faded out (they ignore ancestor alpha), restore when visible. */
+    private void updateChildrenBlurRegionSuppression(float alpha) {
+        if (!lockscreenBlurForNotifications()) {
+            return;
+        }
+        boolean suppressed = alpha < 0.01f;
+        if (mBlurRegionsSuppressed == suppressed) {
+            return;
+        }
+        mBlurRegionsSuppressed = suppressed;
+        for (int i = 0; i < getChildCount(); i++) {
+            if (getChildAt(i) instanceof ActivatableNotificationView anv) {
+                anv.setBlurRegionSuppressed(suppressed);
+            }
         }
     }
 
@@ -2083,7 +2130,7 @@ public class NotificationStackScrollLayout
      * @return The translation at the beginning when expanding.
      * Measured relative to the resting position.
      */
-    private float getExpandTranslationStart() {
+    public float getExpandTranslationStart() {
         SceneContainerFlag.assertInLegacyMode();
         return -getTopPadding() + getMinExpansionHeight() - mShelf.getIntrinsicHeight();
     }
@@ -3050,6 +3097,71 @@ public class NotificationStackScrollLayout
                     mExpandedInThisMotion && getOwnScrollY() >= 0 ? 0 : Integer.MAX_VALUE / 2);
 
             animateScroll();
+            int flingBoostDuration = MathUtils.constrain(Math.abs(velocityY) / 10, 180, 700);
+            boostInteraction(flingBoostDuration, "fling");
+        }
+    }
+
+    private boolean shouldBoostInteraction(String reason) {
+        if (!isAttachedToWindow() || !mAnimationsEnabled) {
+            return false;
+        }
+        if (!mPanelTracking && (mScroller == null || mScroller.isFinished())) {
+            return false;
+        }
+        int visibleShadeChildCount = getVisibleShadeChildCount();
+        if (visibleShadeChildCount == 0 && !"fling".equals(reason)
+                && !"onPanelTrackingStarted".equals(reason)) {
+            return false;
+        }
+        long minInterval = visibleShadeChildCount == 0
+                ? INTERACTION_BOOST_MIN_INTERVAL_NO_CONTENT_MS
+                : getInteractionBoostMinIntervalMs(visibleShadeChildCount);
+        return SystemClock.uptimeMillis() - mLastInteractionBoostUptime
+                >= minInterval;
+    }
+
+    private long getInteractionBoostMinIntervalMs(int visibleShadeChildCount) {
+        return visibleShadeChildCount >= HEAVY_SHADE_VISIBLE_CHILD_COUNT
+                ? INTERACTION_BOOST_MIN_INTERVAL_HEAVY_MS
+                : INTERACTION_BOOST_MIN_INTERVAL_LIGHT_MS;
+    }
+
+    private int getVisibleShadeChildCount() {
+        int visibleCount = 0;
+        int childCount = getChildCount();
+        for (int i = 0; i < childCount; i++) {
+            ExpandableView child = getChildAtIndex(i);
+            if (child.getVisibility() == View.GONE
+                    || child instanceof StackScrollerDecorView
+                    || child == mShelf) {
+                continue;
+            }
+            visibleCount++;
+        }
+        return visibleCount;
+    }
+
+    private void boostInteraction(int durationMs, String reason) {
+        if (!shouldBoostInteraction(reason)) {
+            return;
+        }
+        PowerManagerInternal pmi = LocalServices.getService(PowerManagerInternal.class);
+        if (pmi == null) {
+            return;
+        }
+        int visibleShadeChildCount = getVisibleShadeChildCount();
+        int boundedDuration = MathUtils.constrain(durationMs,
+                INTERACTION_BOOST_MIN_DURATION_MS,
+                visibleShadeChildCount == 0
+                        ? INTERACTION_BOOST_MAX_DURATION_NO_CONTENT_MS
+                        : (visibleShadeChildCount >= HEAVY_SHADE_VISIBLE_CHILD_COUNT
+                                ? INTERACTION_BOOST_MAX_DURATION_MS
+                                : INTERACTION_BOOST_MAX_DURATION_LIGHT_MS));
+        pmi.setPowerBoost(Boost.INTERACTION, boundedDuration);
+        mLastInteractionBoostUptime = SystemClock.uptimeMillis();
+        if (SPEW) {
+            Log.v(TAG, "boostInteraction reason=" + reason + " durationMs=" + boundedDuration);
         }
     }
 
@@ -3475,6 +3587,9 @@ public class NotificationStackScrollLayout
                     mOnChildSensitivityChangedListener);
             if (SceneContainerFlag.isEnabled()) {
                 row.setOnKeyguard(mIsOnLockscreen);
+            }
+            if (mBlurRegionsSuppressed) {
+                row.setBlurRegionSuppressed(true);
             }
         }
         generateAddAnimation(child, false /* fromMoreCard */);
@@ -5003,6 +5118,7 @@ public class NotificationStackScrollLayout
         mPanelTracking = true;
         mAmbientState.setPanelTracking(true);
         resetExposedMenuView(true /* animate */, true /* force */);
+        boostInteraction(700, "onPanelTrackingStarted");
     }
 
     void onPanelTrackingStopped() {
@@ -6285,7 +6401,7 @@ public class NotificationStackScrollLayout
             List<ExpandableNotificationRow> children = parent.getAttachedChildren();
             if (isVisibleOrIsVisibleInShelf(parent) && children != null) {
                 for (ExpandableNotificationRow child : children) {
-                    if (includeChildInClearAll(parent, selection)) {
+                    if (includeChildInClearAll(child, selection)) {
                         viewsToRemove.add(child);
                     }
                 }
@@ -6328,6 +6444,13 @@ public class NotificationStackScrollLayout
         };
         if (viewsToAnimateAway.isEmpty()) {
             dismissInBackend.accept(true);
+            if (closeShade && !rowsToDismissInBackend.isEmpty()) {
+                post(() -> {
+                    if (mIsExpanded) {
+                        mClearAllFinishedWhilePanelExpandedRunnable.run();
+                    }
+                });
+            }
             return;
         }
         // Disable normal animations
@@ -7647,5 +7770,24 @@ public class NotificationStackScrollLayout
         if (SPEW) {
             Log.v(TAG, logMsg);
         }
+    }
+
+    public void onAppLockerUpdate(String packageName) {
+        boolean hideSensitive = mAmbientState.isHideSensitive();
+        int childCount = getChildCount();
+        for (int i = 0; i < childCount; i++) {
+            ExpandableView child = getChildAtIndex(i);
+            if (child instanceof ExpandableNotificationRow row) {
+                StatusBarNotification sbn = row.getEntryAdapter() != null
+                        ? row.getEntryAdapter().getSbn() : null;
+                if (sbn == null) continue;
+                if (packageName != null && !packageName.equals(sbn.getPackageName())) {
+                    continue;
+                }
+                row.setHideSensitive(hideSensitive, false, 0, 0);
+                onChildHeightChanged(child, true, "applocker-update");
+            }
+        }
+        updateContentHeight();
     }
 }

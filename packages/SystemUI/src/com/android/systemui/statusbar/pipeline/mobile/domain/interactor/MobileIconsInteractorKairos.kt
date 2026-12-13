@@ -127,6 +127,9 @@ interface MobileIconsInteractorKairos {
     /** True if we're configured to force-hide the mobile icons and false otherwise. */
     val isForceHidden: State<Boolean>
 
+    /** True if we're configured to force-hide the roaming icon and false otherwise. */
+    val isRoamingForceHidden: State<Boolean>
+
     /**
      * True if the device-level service state (with -1 subscription id) reports emergency calls
      * only. This value is only useful when there are no other subscriptions OR all existing
@@ -297,7 +300,8 @@ constructor(
     }
 
     override val isStackable: State<Boolean> =
-        if (NewStatusBarIcons.isEnabled) {
+    if (NewStatusBarIcons.isEnabled) {
+        combine(
             icons.flatMap { iconsBySubId: Map<Int, MobileIconInteractorKairos> ->
                 iconsBySubId.values
                     .map { it.signalLevelIcon }
@@ -310,10 +314,16 @@ constructor(
                             .filterIsInstance<SignalIconModel.CellularTypeIconModel.Cellular>()
                             .let { it.size == 2 && it[0].numberOfLevels == it[1].numberOfLevels }
                     }
+            },
+            icons.flatMap { iconsBySubId ->
+                iconsBySubId.values.firstOrNull()?.disableStackedMobileIcons ?: stateOf(false)
             }
-        } else {
-            stateOf(false)
+        ) { shouldStack, disableStacking ->
+            shouldStack && !disableStacking
         }
+    } else {
+        stateOf(false)
+    }
 
     override val activeDataIconInteractor: State<MobileIconInteractorKairos?> =
         combine(mobileConnectionsRepo.activeMobileDataSubscriptionId, icons) { activeSubId, icons ->
@@ -443,6 +453,12 @@ constructor(
             .map { it.contains(ConnectivitySlot.MOBILE) }
     }
 
+    override val isRoamingForceHidden: State<Boolean> = buildState {
+        connectivityRepository.forceHiddenSlots.toState().map {
+            it.contains(ConnectivitySlot.ROAMING)
+        }
+    }
+
     override val isDeviceInEmergencyCallsOnlyMode: State<Boolean>
         get() = mobileConnectionsRepo.isDeviceEmergencyCallCapable
 
@@ -460,6 +476,7 @@ constructor(
             defaultMobileIconGroup,
             isDefaultConnectionFailed,
             isForceHidden,
+	    isRoamingForceHidden,
             repo,
             context,
         )

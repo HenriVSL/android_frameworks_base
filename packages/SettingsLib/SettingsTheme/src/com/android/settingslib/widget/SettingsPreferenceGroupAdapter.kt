@@ -62,6 +62,11 @@ open class SettingsPreferenceGroupAdapter @JvmOverloads constructor(
 
     private val syncRunnable = Runnable { updatePreferencesList() }
 
+    private val excludedClasses = setOf(
+        "com.android.settingslib.widget.LayoutPreference",
+        "com.android.settingslib.widget.UsageProgressBarPreference"
+    )
+
     init {
         val context = preferenceGroup.context
         mNormalPaddingStart =
@@ -154,6 +159,13 @@ open class SettingsPreferenceGroupAdapter @JvmOverloads constructor(
         var itemSkipped = true
         for (i in 0..<itemCount) {
             val preference = getItem(i)!!
+            val isExcludedFromExpressive = preference.javaClass.name in excludedClasses
+            // If the preference is excluded from expressive styling, skip this index
+            if (isExcludedFromExpressive) {
+                itemPositionStates[i] = 0
+                prevItemIndex = -2
+                continue
+            }
             // If the preference is a group divider, skip this index (resulting in new group)
             if (isGroupDivider(preference)) {
                 itemPositionStates[i] = 0
@@ -209,6 +221,15 @@ open class SettingsPreferenceGroupAdapter @JvmOverloads constructor(
     /** handle roundCorner background */
     private fun updateBackground(holder: PreferenceViewHolder, position: Int) {
         val v = holder.itemView
+        val pref = getItem(position)
+        val isExcludedFromExpressive = pref?.javaClass?.name in excludedClasses
+        
+        // Use legacy background for excluded preferences
+        if (isExcludedFromExpressive) {
+            v.setBackgroundResource(mLegacyBackgroundRes)
+            return
+        }
+        
         val drawableStateLayout = holder.itemView as? DrawableStateLayout
         if (position < mItemPositionStates.size &&
                 drawableStateLayout != null && mItemPositionStates[position] != 0) {
