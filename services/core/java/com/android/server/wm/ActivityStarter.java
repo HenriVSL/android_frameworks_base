@@ -299,9 +299,6 @@ class ActivityStarter {
     private String mLastStartReason;
 
 
-    private static final String PAIRIP_LICENSE_ACTIVITY = 
-    "com.pairip.licensecheck.LicenseActivity";
-    private static final String BLOCK_PAIRIP_PROP = "persist.sys.pairip.activity.block";
 
     /*
      * Request details provided through setter methods. Should be reset after {@link #execute()}
@@ -1124,10 +1121,7 @@ class ActivityStarter {
     }
 
     private boolean shouldBlockActivity(Intent intent) {
-        boolean enabled = SystemProperties.getBoolean(BLOCK_PAIRIP_PROP, false);
-        ComponentName component = intent.getComponent();
-        if (!enabled || component == null) return false;
-        return PAIRIP_LICENSE_ACTIVITY.equals(component.getClassName());
+        return false;
     }
 
     /**

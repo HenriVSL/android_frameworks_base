@@ -543,7 +543,6 @@ import com.android.server.power.stats.BatteryStatsImpl;
 import com.android.server.privatecompute.PccSandboxManagerInternal;
 import com.android.server.privatecompute.PrivateComputeStatsLogUtil;
 import com.android.server.sdksandbox.SdkSandboxManagerLocal;
-import com.android.server.spoof.AxSpoofManagerInternal;
 import com.android.server.stats.pull.StatsPullAtomService;
 import com.android.server.stats.pull.StatsPullAtomServiceInternal;
 import com.android.server.uri.GrantUri;
@@ -21257,56 +21256,44 @@ public class ActivityManagerService extends IActivityManager.Stub
         r.getWindowProcessController().setOptimizationInfo(compilerFilter, compilationReason);
     }
 
-    private AxSpoofManagerInternal getAxSpoofManager() {
-        return LocalServices.getService(AxSpoofManagerInternal.class);
-    }
-
     @Override
     public String getSpoofPifConfig() {
-        final AxSpoofManagerInternal service = getAxSpoofManager();
-        return service != null ? service.getPifConfig() : null;
+        return null; // spoofing is not part of LieppOS
     }
 
     @Override
     public String getSpoofPifSpoofPhotos() {
-        final AxSpoofManagerInternal service = getAxSpoofManager();
-        return service != null ? service.getPifSpoofPhotos() : null;
+        return null; // spoofing is not part of LieppOS
     }
 
     @Override
     public String getSpoofPifSpoofNetflix() {
-        final AxSpoofManagerInternal service = getAxSpoofManager();
-        return service != null ? service.getPifSpoofNetflix() : null;
+        return null; // spoofing is not part of LieppOS
     }
 
     @Override
     public String getSpoofPifSpoofSnapchat() {
-        final AxSpoofManagerInternal service = getAxSpoofManager();
-        return service != null ? service.getPifSpoofSnapchat() : null;
+        return null; // spoofing is not part of LieppOS
     }
 
     @Override
     public String getSpoofGamePropsConfig() {
-        final AxSpoofManagerInternal service = getAxSpoofManager();
-        return service != null ? service.getGamePropsConfig() : null;
+        return null; // spoofing is not part of LieppOS
     }
 
     @Override
     public String getSpoofTrickyStoreTarget() {
-        final AxSpoofManagerInternal service = getAxSpoofManager();
-        return service != null ? service.getTrickyStoreTarget() : null;
+        return null; // spoofing is not part of LieppOS
     }
 
     @Override
     public String getSpoofTrickyStoreKeyBox() {
-        final AxSpoofManagerInternal service = getAxSpoofManager();
-        return service != null ? service.getTrickyStoreKeyBox() : null;
+        return null; // spoofing is not part of LieppOS
     }
 
     @Override
     public String getSpoofTrickyStorePatch() {
-        final AxSpoofManagerInternal service = getAxSpoofManager();
-        return service != null ? service.getTrickyStorePatch() : null;
+        return null; // spoofing is not part of LieppOS
     }
 
     @Override
