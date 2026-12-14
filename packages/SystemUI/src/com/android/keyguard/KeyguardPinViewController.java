@@ -107,9 +107,9 @@ public class KeyguardPinViewController
         mView.onDevicePostureChanged(mPostureController.getDevicePosture());
         mPostureController.addCallback(mPostureCallback);
         mPasswordEntry.setUsePinShapes(true);
-        if (isAutoPinConfirmEnabledInSettings()) {
-            updateAutoConfirmationState();
-        }
+        // Always run: it also creates the PIN dots view (setIsPinHinting),
+        // which is otherwise missing when auto-confirm is off.
+        updateAutoConfirmationState();
         mView.updatePinScrambling(
                 LineageSettings.System.getIntForUser(getContext().getContentResolver(),
                         LineageSettings.System.LOCKSCREEN_PIN_SCRAMBLE_LAYOUT, 0,
@@ -152,9 +152,9 @@ public class KeyguardPinViewController
     @Override
     protected void handleAttemptLockout(Duration lockoutEndTime) {
         super.handleAttemptLockout(lockoutEndTime);
-        if (isAutoPinConfirmEnabledInSettings()) {
-            updateAutoConfirmationState();
-        }
+        // Always run: it also creates the PIN dots view (setIsPinHinting),
+        // which is otherwise missing when auto-confirm is off.
+        updateAutoConfirmationState();
     }
 
     private void updateAutoConfirmationState() {
