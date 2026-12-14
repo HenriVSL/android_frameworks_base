@@ -543,6 +543,7 @@ import com.android.server.power.stats.BatteryStatsImpl;
 import com.android.server.privatecompute.PccSandboxManagerInternal;
 import com.android.server.privatecompute.PrivateComputeStatsLogUtil;
 import com.android.server.sdksandbox.SdkSandboxManagerLocal;
+import com.android.server.spoof.AxSpoofManagerInternal;
 import com.android.server.stats.pull.StatsPullAtomService;
 import com.android.server.stats.pull.StatsPullAtomServiceInternal;
 import com.android.server.uri.GrantUri;
@@ -21256,44 +21257,52 @@ public class ActivityManagerService extends IActivityManager.Stub
         r.getWindowProcessController().setOptimizationInfo(compilerFilter, compilationReason);
     }
 
+    private AxSpoofManagerInternal getAxSpoofManager() {
+        return LocalServices.getService(AxSpoofManagerInternal.class);
+    }
+
     @Override
     public String getSpoofPifConfig() {
-        return null; // spoofing is not part of LieppOS
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getPifConfig() : null;
     }
 
     @Override
     public String getSpoofPifSpoofPhotos() {
-        return null; // spoofing is not part of LieppOS
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getPifSpoofPhotos() : null;
     }
 
     @Override
     public String getSpoofPifSpoofNetflix() {
-        return null; // spoofing is not part of LieppOS
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getPifSpoofNetflix() : null;
     }
 
     @Override
     public String getSpoofPifSpoofSnapchat() {
-        return null; // spoofing is not part of LieppOS
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getPifSpoofSnapchat() : null;
     }
 
     @Override
     public String getSpoofGamePropsConfig() {
-        return null; // spoofing is not part of LieppOS
+        return null; // only Play Integrity Fix is part of LieppOS
     }
 
     @Override
     public String getSpoofTrickyStoreTarget() {
-        return null; // spoofing is not part of LieppOS
+        return null; // only Play Integrity Fix is part of LieppOS
     }
 
     @Override
     public String getSpoofTrickyStoreKeyBox() {
-        return null; // spoofing is not part of LieppOS
+        return null; // only Play Integrity Fix is part of LieppOS
     }
 
     @Override
     public String getSpoofTrickyStorePatch() {
-        return null; // spoofing is not part of LieppOS
+        return null; // only Play Integrity Fix is part of LieppOS
     }
 
     @Override
