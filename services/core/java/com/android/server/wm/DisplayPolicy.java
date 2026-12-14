@@ -814,9 +814,13 @@ public class DisplayPolicy {
     public void updateSettings() {
         ContentResolver resolver = mContext.getContentResolver();
 
-        mHasNavigationBar = LineageSettings.System.getIntForUser(resolver,
-                LineageSettings.System.FORCE_SHOW_NAVBAR, Utils.hasNavbarByDefault(mContext) ? 1 : 0,
-                UserHandle.USER_CURRENT) != 0;
+        // A device without hardware nav keys always gets a nav bar; the
+        // setting only adds one on devices that have keys. Plain Lineage
+        // stores 0 for it, so a dirty upgrade must not lose the nav bar.
+        mHasNavigationBar = Utils.hasNavbarByDefault(mContext)
+                || LineageSettings.System.getIntForUser(resolver,
+                        LineageSettings.System.FORCE_SHOW_NAVBAR, 0,
+                        UserHandle.USER_CURRENT) != 0;
         if (mDisplayContent.isDefaultDisplay && LineageSettings.System.getStringForUser(resolver,
                 LineageSettings.System.ENABLE_TASKBAR, UserHandle.USER_CURRENT) == null) {
             LineageSettings.System.putIntForUser(resolver,

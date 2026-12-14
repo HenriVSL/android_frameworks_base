@@ -618,9 +618,11 @@ public class EdgeBackGestureHandler implements TunerService.Tunable {
                 && mButtonForcedVisibleCallback != null) {
             mButtonForcedVisibleCallback.accept(mIsButtonForcedVisible);
         }
-        mNavbarVisible = LineageSettings.System.getIntForUser(mContext.getContentResolver(),
-                LineageSettings.System.FORCE_SHOW_NAVBAR, Utils.hasNavbarByDefault(mContext) ? 1 : 0,
-                UserHandle.USER_CURRENT) != 0;
+        // Same rule as DisplayPolicy: no hardware keys means always a nav bar.
+        mNavbarVisible = Utils.hasNavbarByDefault(mContext)
+                || LineageSettings.System.getIntForUser(mContext.getContentResolver(),
+                        LineageSettings.System.FORCE_SHOW_NAVBAR, 0,
+                        UserHandle.USER_CURRENT) != 0;
 
         final DisplayMetrics dm = res.getDisplayMetrics();
         final float defaultGestureHeight = res.getDimension(
@@ -935,8 +937,8 @@ public class EdgeBackGestureHandler implements TunerService.Tunable {
             mEdgeHeightSetting = TunerService.parseInteger(newValue, 0);
             updateEdgeHeightValue();
         } else if (FORCE_SHOW_NAVBAR.equals(key)) {
-            mNavbarVisible =
-                TunerService.parseIntegerSwitch(newValue, Utils.hasNavbarByDefault(mContext));
+            mNavbarVisible = Utils.hasNavbarByDefault(mContext)
+                || TunerService.parseIntegerSwitch(newValue, false);
             updateIsEnabled();
         } else if (BACK_GESTURE_ARROW.equals(key)) {
             mIsBackGestureArrowEnabled =
